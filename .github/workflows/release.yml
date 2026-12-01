@@ -4,13 +4,16 @@ on:
   push:
     tags:
       - "v*"
+  release:
+    types:
+      - published
   workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: questking-release-${{ github.ref }}
+  group: questking-release-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -24,6 +27,12 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: >-
+            ${{
+              github.event_name == 'release'
+                && github.event.release.tag_name
+                || github.ref_name
+            }}
 
       - name: Validate addon source and changelog
         shell: bash
@@ -50,7 +59,7 @@ jobs:
           PY
 
       - name: Check CurseForge publishing secret
-        if: github.event_name == 'push'
+        if: github.event_name != 'workflow_dispatch'
         shell: bash
         env:
           CF_API_TOKEN: ${{ secrets.CF_API_KEY }}
@@ -113,7 +122,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish validated package
-        if: github.event_name == 'push'
+        if: github.event_name != 'workflow_dispatch'
         uses: BigWigsMods/packager@v2
         with:
           args: >-
