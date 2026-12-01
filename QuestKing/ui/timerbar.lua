@@ -73,7 +73,7 @@ local function ApplyFontStringStyle(fontString)
     end
 
     local opt = GetOptions()
-    fontString:SetFont(opt.font or STANDARD_TEXT_FONT, tonumber(opt.fontSize) or 12, opt.fontStyle or "")
+    fontString:SetFont(opt.font or STANDARD_TEXT_FONT, tonumber(opt.fontSize) or 12, QuestKing.GetFontFlags(opt.fontStyle))
     if QuestKing and type(QuestKing.ApplyFontLayer) == "function" then
         QuestKing.ApplyFontLayer(fontString)
     elseif type(fontString.SetDrawLayer) == "function" then
@@ -115,6 +115,7 @@ local function RefreshTimerBarPresentation(timerBar)
     timerBar:SetWidth(GetTimerBarWidth())
     if timerBar.text then
         ApplyFontStringStyle(timerBar.text)
+        timerBar:SetHeight(math.max(BAR_HEIGHT, (tonumber(GetOptions().fontSize) or 12) + 3))
     end
 end
 
@@ -125,6 +126,8 @@ local function ResetTimerBar(timerBar)
 
     timerBar.baseLine = nil
     timerBar.baseButton = nil
+    timerBar.formatRemaining = nil
+    timerBar.displayedSeconds = nil
     timerBar.duration = nil
     timerBar.startTime = nil
     timerBar._expired = nil
@@ -158,6 +161,15 @@ local function FreeTimerBar(self)
     tinsert(timerBarPool, self)
 end
 
+local function SetRemainingText(bar, remaining)
+    local seconds = math.max(0, math.floor(remaining))
+    if bar.displayedSeconds ~= seconds then
+        bar.displayedSeconds = seconds
+        local formatRemaining = bar.formatRemaining or GetTimeStringFromSecondsShort
+        bar.text:SetText(formatRemaining(seconds))
+    end
+end
+
 local function UpdateTimerBarDisplay(self, forceNow)
     local duration = tonumber(self.duration)
     local startTime = tonumber(self.startTime)
@@ -165,7 +177,7 @@ local function UpdateTimerBarDisplay(self, forceNow)
     if not duration or not startTime or duration <= 0 then
         self:SetMinMaxValues(0, 1)
         self:SetValue(0)
-        self.text:SetText("0:00")
+        SetRemainingText(self, 0)
         return
     end
 
@@ -176,11 +188,11 @@ local function UpdateTimerBarDisplay(self, forceNow)
             timeRemaining = 0
             self:SetMinMaxValues(0, duration)
             self:SetValue(0)
-            self.text:SetText("0:00")
+            SetRemainingText(self, 0)
         else
             self:SetMinMaxValues(0, duration)
             self:SetValue(0)
-            self.text:SetText("0:00")
+            SetRemainingText(self, 0)
             self:SetScript("OnUpdate", nil)
 
             if not self._expired then
@@ -193,7 +205,7 @@ local function UpdateTimerBarDisplay(self, forceNow)
 
     self:SetMinMaxValues(0, duration)
     self:SetValue(timeRemaining)
-    self.text:SetText(GetTimeStringFromSecondsShort(timeRemaining))
+    SetRemainingText(self, timeRemaining)
 end
 
 local function TimerBar_OnUpdate(self, elapsed)
@@ -234,12 +246,16 @@ local function CreateTimerBar()
     border:SetTexCoord(0.00097656, 0.13769531, 0.47265625, 0.51757813)
     timerBar.border = border
 
-    local text = timerBar:CreateFontString(nil, GetFontLayer())
+    -- Keep the caption above both the status texture and the overlay border,
+    -- including when the configured font layer is BACKGROUND.
+    local captionFrame = CreateFrame("Frame", nil, timerBar)
+    captionFrame:SetAllPoints(timerBar)
+    timerBar.captionFrame = captionFrame
+    local text = captionFrame:CreateFontString(nil, GetFontLayer(), "GameFontHighlightSmall")
     ApplyFontStringStyle(text)
     text:SetJustifyH("CENTER")
     text:SetJustifyV("MIDDLE")
-    text:SetPoint("TOPLEFT", timerBar, "TOPLEFT", 0, 0)
-    text:SetPoint("BOTTOMRIGHT", timerBar, "BOTTOMRIGHT", 0, 0)
+    text:SetPoint("CENTER", captionFrame, "CENTER")
     text:SetTextColor(1, 1, 1)
     text:SetWordWrap(false)
     text:SetText("0:00")
@@ -252,7 +268,7 @@ local function CreateTimerBar()
     return timerBar
 end
 
-function QuestKing.WatchButton:AddTimerBar(duration, startTime)
+function QuestKing.WatchButton:AddTimerBar(duration, startTime, formatRemaining)
     local line = self:AddLine()
     if line.progressBar then
         line.progressBar:Free()
@@ -289,6 +305,8 @@ function QuestKing.WatchButton:AddTimerBar(duration, startTime)
     end
     timerBar._nextUpdate = 0
 
+    timerBar.formatRemaining = formatRemaining
+    timerBar.displayedSeconds = nil
     timerBar.duration = duration
     timerBar.startTime = startTime
 
@@ -297,6 +315,7 @@ function QuestKing.WatchButton:AddTimerBar(duration, startTime)
     timerBar:SetWidth(GetTimerBarWidth())
     timerBar:SetHeight(BAR_HEIGHT)
     EnsureBackdrop(timerBar)
+    timerBar.captionFrame:SetFrameLevel(timerBar:GetFrameLevel() + 1)
     timerBar:RefreshPresentation()
 
     timerBar:ClearAllPoints()
@@ -308,7 +327,7 @@ function QuestKing.WatchButton:AddTimerBar(duration, startTime)
     if line.right then
         line.right:SetText("")
     end
-    line:SetHeight(BAR_HEIGHT)
+    line:SetHeight(timerBar:GetHeight())
 
     UpdateTimerBarDisplay(timerBar, true)
     timerBar:SetScript("OnUpdate", TimerBar_OnUpdate)

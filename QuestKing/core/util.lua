@@ -161,6 +161,15 @@ QuestKing.IsCataclysmClassic = IS_CATACLYSM_CLASSIC
 QuestKing.IsMistsClassic = IS_MISTS_CLASSIC
 QuestKing.IsClassicFamily = IS_CLASSIC_FAMILY
 
+-- "NONE" is the saved UI choice for no outline, not a valid SetFont flag.
+function QuestKing.GetFontFlags(style)
+    if type(style) ~= "string" or style == "NONE" then
+        return ""
+    end
+
+    return style
+end
+
 local VALID_FONT_LAYERS = {
     BACKGROUND = true,
     BORDER = true,

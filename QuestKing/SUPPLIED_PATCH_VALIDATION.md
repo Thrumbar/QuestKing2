@@ -1,4 +1,6 @@
-# QuestKing 3.1.1 Supplied Patch Validation
+# QuestKing Historical Patch Validation
+
+See `RELEASE_READINESS_REPORT.md` for the current 3.1.7 R3 beta results.
 
 ## Current Phase 1 — Combat row layout (2026-10-09)
 

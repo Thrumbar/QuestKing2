@@ -268,7 +268,7 @@ local function GetFontSettings()
     local options = QuestKing.options or {}
     local font = options.font or _G.STANDARD_TEXT_FONT or [[Fonts\FRIZQT__.TTF]]
     local fontSize = max(8, tonumber(options.fontSize) or 12)
-    local fontStyle = options.fontStyle or "NONE"
+    local fontStyle = QuestKing.GetFontFlags(options.fontStyle)
 
     return font, fontSize, fontStyle
 end

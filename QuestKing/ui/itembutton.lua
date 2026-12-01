@@ -76,6 +76,9 @@ local function IsInCombatLockdownCompat()
 end
 
 local function ResolveItemQuestLogIndex(itemButton)
+    if itemButton.itemFromBags then
+        return nil
+    end
     local questLogIndex = itemButton.questLogIndex
     if itemButton.questID and type(QuestKing.ResolveQuestLogIndexForItem) == "function" then
         questLogIndex = QuestKing:ResolveQuestLogIndexForItem(itemButton.questID, questLogIndex)
@@ -396,6 +399,7 @@ local function ClearButtonState(itemButton)
     itemButton.questID = nil
     itemButton.charges = nil
     itemButton.rangeTimer = nil
+    itemButton.itemFromBags = nil
     itemButton.itemLink = nil
     itemButton.itemID = nil
     itemButton.baseButton = nil
@@ -547,7 +551,7 @@ local function ResizeItemButton(itemButton, displayedObj)
     itemButton:SetAlpha(GetCurrentItemButtonAlpha())
 end
 
-function QuestKing.WatchButton:SetItemButton(questLogIndex, link, itemTexture, charges, displayedObj, questID)
+function QuestKing.WatchButton:SetItemButton(questLogIndex, link, itemTexture, charges, displayedObj, questID, itemFromBags)
     questID = questID or self.questID
     local hasQuestID = type(questID) == "number" and questID > 0
     local hasQuestLogIndex = type(questLogIndex) == "number" and questLogIndex > 0
@@ -578,6 +582,7 @@ function QuestKing.WatchButton:SetItemButton(questLogIndex, link, itemTexture, c
         end
 
         itemButton.questLogIndex = questLogIndex
+        itemButton.itemFromBags = itemFromBags
         itemButton.charges = charges
         itemButton.rangeTimer = itemButton.rangeTimer or 0
         itemButton._stateRefreshPending = nil
@@ -600,6 +605,7 @@ function QuestKing.WatchButton:SetItemButton(questLogIndex, link, itemTexture, c
     itemButton._stateRefreshPending = nil
     itemButton.questLogIndex = questLogIndex
     itemButton.questID = questID
+    itemButton.itemFromBags = itemFromBags
     itemButton.charges = charges
     itemButton.rangeTimer = 0
     itemButton.itemLink = link

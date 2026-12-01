@@ -81,7 +81,7 @@ local function ApplyFontStringStyle(fontString, sizeOffset)
 
     local fontPath = opt.fontChallengeTimer or opt.font or STANDARD_TEXT_FONT
     local fontSize = (SafeNumber(opt.fontSize, 12) or 12) + (sizeOffset or 0)
-    local fontStyle = opt.fontStyle or ""
+    local fontStyle = QuestKing.GetFontFlags(opt.fontStyle)
 
     fontString:SetFont(fontPath, fontSize, fontStyle)
     if QuestKing and type(QuestKing.ApplyFontLayer) == "function" then

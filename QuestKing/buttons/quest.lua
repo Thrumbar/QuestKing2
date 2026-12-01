@@ -301,6 +301,94 @@ local function GetQuestIDForQuestLogIndex(questLogIndex)
     return nil
 end
 
+do
+    -- Timer slots refer to current log indices. Resolve them during the existing
+    -- population scan, while Classic quest headers are expanded.
+    -- The standalone Era frame can load after QuestKing. Hide it on actual
+    -- visibility transitions so its active-timer OnUpdate does not keep running.
+    if WOW_PROJECT_CLASSIC and WOW_PROJECT_ID == WOW_PROJECT_CLASSIC then
+        local function HideStandaloneTimer(frame)
+            frame:Hide()
+        end
+
+        local function InstallStandaloneTimerHook()
+            local frame = _G.QuestTimerFrame
+            if frame then
+                frame:HookScript("OnShow", HideStandaloneTimer)
+                frame:Hide()
+                return true
+            end
+        end
+
+        if not InstallStandaloneTimerHook() then
+            local loader = CreateFrame("Frame")
+            loader:RegisterEvent("ADDON_LOADED")
+            loader:SetScript("OnEvent", function(self, _, name)
+                if name == "Blizzard_QuestTimer" and InstallStandaloneTimerHook() then
+                    self:UnregisterEvent("ADDON_LOADED")
+                    self:SetScript("OnEvent", nil)
+                end
+            end)
+        end
+    end
+
+    local eraQuestTimers = {}
+    local function RefreshEraQuestTimers(...)
+        for _, timer in pairs(eraQuestTimers) do
+            timer.active = false
+        end
+
+        local now = GetTime()
+        for slot = 1, select("#", ...) do
+            local remaining = select(slot, ...)
+            if IsSafeNumber(remaining) and remaining > 0 then
+                local index = GetQuestIndexForTimer(slot)
+                local questID = IsSafeNumber(index) and index > 0 and GetQuestIDForQuestLogIndex(index)
+                if questID then
+                    local timer = eraQuestTimers[questID]
+                    if not timer or timer.deadline <= now then
+                        timer = { startTime = now }
+                        eraQuestTimers[questID] = timer
+                    end
+                    timer.deadline = now + remaining
+                    timer.active = true
+                end
+            end
+        end
+
+        for questID, timer in pairs(eraQuestTimers) do
+            if not timer.active then
+                eraQuestTimers[questID] = nil
+            end
+        end
+    end
+
+    function QuestKing:ReadEraQuestTimers()
+        if WOW_PROJECT_CLASSIC and WOW_PROJECT_ID == WOW_PROJECT_CLASSIC
+            and type(GetQuestTimers) == "function" and type(GetQuestIndexForTimer) == "function" then
+            RefreshEraQuestTimers(GetQuestTimers())
+        end
+    end
+
+    local function FormatQuestTimeRemaining(seconds)
+        local minutesText = (_G.MINUTES_ABBR or "%d min"):format(floor(seconds / 60))
+        local secondsText = (_G.SECONDS_ABBR or "%d sec"):format(seconds % 60)
+        return minutesText .. " " .. secondsText
+    end
+
+    function QuestKing:AddEraQuestTimer(button, questID)
+        local timer = eraQuestTimers[questID]
+        if timer and timer.deadline > GetTime() then
+            local label = button:AddLine(_G.TIME_REMAINING or "Time remaining", nil, 1, 1, 1)
+            if label.SetLayoutInsets then
+                label:SetLayoutInsets(OBJECTIVE_LINE_LEFT_PADDING, 0)
+            end
+            button:AddTimerBar(timer.deadline - timer.startTime, timer.startTime, FormatQuestTimeRemaining)
+            return true
+        end
+    end
+end
+
 local function GetQuestIDForWatchIndex(watchIndex)
     if type(watchIndex) ~= "number" or watchIndex <= 0 then
         return nil
@@ -884,31 +972,45 @@ local function GetQuestProgressPercent(questID)
     return nil
 end
 
-local function GetQuestLogSpecialItemInfoCompat(questLogIndex)
-    if type(questLogIndex) ~= "number" or questLogIndex <= 0 then
-        return nil, nil, nil, nil
-    end
-
-    if _G.GetQuestLogSpecialItemInfo then
-        local ok, itemLink, itemTexture, charges, itemShowWhenComplete = SafeCall(_G.GetQuestLogSpecialItemInfo, questLogIndex)
-        if ok then
-            return itemLink, itemTexture, charges, itemShowWhenComplete
+local function GetQuestLogSpecialItemInfoCompat(questLogIndex, questID)
+    if type(questLogIndex) == "number" and questLogIndex > 0 and _G.GetQuestLogSpecialItemInfo then
+        local ok, link, texture, charges, showWhenComplete = SafeCall(_G.GetQuestLogSpecialItemInfo, questLogIndex)
+        if ok and link and texture then
+            return link, texture, charges, showWhenComplete
         end
     end
 
-    return nil, nil, nil, nil
+    -- Era does not always associate the carried horn with the escort's log entry.
+    if questID == 5321 and WOW_PROJECT_CLASSIC and WOW_PROJECT_ID == WOW_PROJECT_CLASSIC then
+        local hornID = 13536
+        local getCount = C_Item and C_Item.GetItemCount or GetItemCount
+        local ok, count = SafeCall(getCount, hornID, false)
+        if ok and IsSafeNumber(count) and count > 0 then
+            local getInfo = C_Item and C_Item.GetItemInfo or GetItemInfo
+            local _, _, link, _, _, _, _, _, _, _, icon = SafeCall(getInfo, hornID)
+            if not icon then
+                local getIcon = C_Item and C_Item.GetItemIconByID or GetItemIcon
+                _, icon = SafeCall(getIcon, hornID)
+            end
+            if icon then
+                return link or "item:13536", icon, nil, false, true
+            end
+        end
+    end
 end
 
 local function UpdateQuestItemDisplayData(data, questLogIndex)
-    local link, texture, charges, showWhenComplete = GetQuestLogSpecialItemInfoCompat(questLogIndex)
+    local link, texture, charges, showWhenComplete, fromBags = GetQuestLogSpecialItemInfoCompat(questLogIndex, data.questID)
     local changed = data.itemLink ~= link
         or data.itemTexture ~= texture
         or data.itemCharges ~= charges
         or data.itemShowWhenComplete ~= showWhenComplete
+        or data.itemFromBags ~= fromBags
 
     data.itemLink = link
     data.itemTexture = texture
     data.itemCharges = charges
+    data.itemFromBags = fromBags
     data.itemShowWhenComplete = showWhenComplete
     data.hasQuestItemData = true
     return changed
@@ -3025,15 +3127,16 @@ function QuestKing:SetButtonToQuest(button, questLogIndex, displayData)
         or false
     local isEffectivelyComplete = not isFailed and (data.isComplete or canCompleteRemotely)
 
-    local itemLink, itemTexture, itemCharges, itemShowWhenComplete
+    local itemLink, itemTexture, itemCharges, itemShowWhenComplete, itemFromBags
     if data.hasQuestItemData then
         -- Classic log indices can disappear when collapsed headers are restored.
         itemLink = data.itemLink
         itemTexture = data.itemTexture
         itemCharges = data.itemCharges
+        itemFromBags = data.itemFromBags
         itemShowWhenComplete = data.itemShowWhenComplete
     else
-        itemLink, itemTexture, itemCharges, itemShowWhenComplete = GetQuestLogSpecialItemInfoCompat(questLogIndex)
+        itemLink, itemTexture, itemCharges, itemShowWhenComplete, itemFromBags = GetQuestLogSpecialItemInfoCompat(questLogIndex, data.questID)
     end
     if itemShowWhenComplete == false and isEffectivelyComplete then
         itemLink = nil
@@ -3167,6 +3270,10 @@ function QuestKing:SetButtonToQuest(button, questLogIndex, displayData)
             visibleObjectives = visibleObjectives + 1
         end
 
+        if self:AddEraQuestTimer(button, data.questID) then
+            visibleObjectives = visibleObjectives + 2
+        end
+
         if isEffectivelyComplete then
             local line = button:AddLine(
                 canCompleteRemotely and GetRemoteQuestCompletionText() or GetQuestCompletionLineText(),
@@ -3199,7 +3306,7 @@ function QuestKing:SetButtonToQuest(button, questLogIndex, displayData)
     end
 
     if itemLink and itemTexture then
-        button:SetItemButton(questLogIndex, itemLink, itemTexture, itemCharges, visibleObjectives, data.questID)
+        button:SetItemButton(questLogIndex, itemLink, itemTexture, itemCharges, visibleObjectives, data.questID, itemFromBags)
     else
         button:RemoveItemButton()
     end
@@ -3741,6 +3848,7 @@ local function RefreshCachedQuestRows(
         or IsClassicFamilyCompat()
 
     RunQuestLogPopulationScan(shouldExpandHeaders, function()
+        self:ReadEraQuestTimers()
         refreshed = true
 
         for i = 1, #rows do
@@ -3884,6 +3992,7 @@ function QuestKing:BuildQuestSortTable(forceBuild, refreshDisplayData)
         or IsClassicFamilyCompat()
 
     RunQuestLogPopulationScan(shouldExpandHeaders, function()
+        self:ReadEraQuestTimers()
         for i = 1, numWatches do
             local questID = GetQuestIDForWatchIndex(i)
             AddQuestSortRow(

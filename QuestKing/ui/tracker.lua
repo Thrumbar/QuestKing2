@@ -316,6 +316,15 @@ local VALID_ANCHOR_POINTS = {
     BOTTOMRIGHT = true,
 }
 
+local TOP_ANCHOR_POINTS = {
+    LEFT = "TOPLEFT",
+    CENTER = "TOP",
+    RIGHT = "TOPRIGHT",
+    BOTTOMLEFT = "TOPLEFT",
+    BOTTOM = "TOP",
+    BOTTOMRIGHT = "TOPRIGHT",
+}
+
 local function NormalizeAnchorPoint(point, fallback)
     if type(point) == "string" and VALID_ANCHOR_POINTS[point] then
         return point
@@ -372,7 +381,7 @@ end
 
 local function GetTrackerFontStyle()
     local opt = GetOptions()
-    return opt.fontStyle or ""
+    return QuestKing.GetFontFlags(opt.fontStyle)
 end
 
 local function GetTrackerFontLayer()
@@ -1165,10 +1174,20 @@ function Tracker:CaptureCurrentPosition()
         xOfs, yOfs = GetDefaultDragOffsets(point)
     end
 
-    -- The tracker is restored against UIParent for cross-client stability.
-    -- Only the anchor names and offsets are persisted here; this function does
-    -- not call ClearAllPoints() or SetPoint(), so changing the option cannot
-    -- move the tracker on screen.
+    -- StartMoving can choose a center or bottom anchor. Saving that anchor
+    -- would restore it against Init's titlebar-only height and move the header
+    -- when quest rows return. Persist the equivalent top anchor instead.
+    local topPoint = TOP_ANCHOR_POINTS[point]
+    if topPoint then
+        local height = tonumber(self:GetHeight()) or 0
+        if point == "LEFT" or point == "CENTER" or point == "RIGHT" then
+            height = height * 0.5
+        end
+        yOfs = yOfs + height
+        point = topPoint
+    end
+
+    -- Capture only; option changes must not reanchor or move the live tracker.
     QuestKingDB.dragOrigin = point
     QuestKingDB.dragRelativePoint = relativePoint
     QuestKingDB.dragX = xOfs
@@ -1242,24 +1261,13 @@ function Tracker:StopDragging()
     self.isMoving = false
     self:StopMovingOrSizing()
 
-    local point, _, relativePoint, xOfs, yOfs = self:GetPoint(1)
-
-    point = NormalizeAnchorPoint(point or QuestKingDB.dragOrigin, "TOPRIGHT")
-    relativePoint = NormalizeAnchorPoint(relativePoint or QuestKingDB.dragRelativePoint, point)
-    xOfs = tonumber(xOfs)
-    yOfs = tonumber(yOfs)
-
-    if xOfs == nil or yOfs == nil then
-        xOfs, yOfs = GetDefaultDragOffsets(point)
+    if not self:CaptureCurrentPosition() then
+        return false
     end
 
+    local point, relativePoint, xOfs, yOfs = GetSavedDragPoint()
     self:ClearAllPoints()
     self:SetPoint(point, UIParent, relativePoint, xOfs, yOfs)
-
-    QuestKingDB.dragOrigin = point
-    QuestKingDB.dragRelativePoint = relativePoint
-    QuestKingDB.dragX = xOfs
-    QuestKingDB.dragY = yOfs
 
     if QuestKing and type(QuestKing.QueueTrackerUpdate) == "function" then
         QuestKing:QueueTrackerUpdate(false, false, "presentation")

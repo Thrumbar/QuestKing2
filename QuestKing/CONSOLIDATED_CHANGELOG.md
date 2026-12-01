@@ -1,5 +1,62 @@
 # QuestKing Consolidated Changelog
 
+## 3.1.7 Classic Era Horn of Awakening hotfix (2026-12-01)
+
+- For The Sleeper Has Awakened, show the carried Horn of Awakening on the
+  quest row when Classic Era omits its quest-item link. Bag updates refresh
+  the button after pickup or loss. Left-click uses the existing secure item action.
+
+## 3.1.7 Classic Era quest timer labels R3 (2026-12-01)
+
+- Label the quest countdown as time remaining and show explicit minute and
+  second units inside the bar, including zero values. Use the client’s
+  localized labels and update the displayed text when the whole second changes.
+
+## 3.1.7 Classic Era quest timer display follow-up (2026-12-01)
+
+- Hide Blizzard’s standalone Quest Timers window on Classic Era, including
+  when Blizzard loads it after QuestKing.
+- Center the remaining time above the timer bar fill and border. Size the
+  bar for the configured font and refresh the caption layer when reusing a bar.
+
+## 3.1.7 Classic Era quest timer hotfix (2026-12-01)
+
+- Build on the November 30 Font and Position hotfix and carry its changes forward.
+
+- Display the client’s remaining time beneath each active timed quest in the
+  watch window, including The Sleeper Has Awakened. Match timers by quest ID
+  and reuse the existing countdown bar between quest-log updates.
+
+## 3.1.7 Tracker position persistence hotfix (2026-11-30)
+
+- Save the tracker's equivalent top anchor after dragging or capturing its
+  position. Center and bottom anchors previously restored against the short
+  login frame, moving the header downward when quest rows returned.
+- Reanchor to that same top edge after a drag without changing its screen
+  position. Preserve the horizontal anchor, lock state and combat deferral.
+- Reproduce a 331-unit downward reload displacement with the old center
+  anchor. Pass 1,643 Lua 5.1 position cases covering anchor combinations,
+  scales, repeated reloads, resizing, lock state and combat deferral; compile
+  all 25 Lua files. Live confirmation remains required.
+- Keep the font outline correction and previous tracking fixes included.
+  Existing center/bottom saves do not contain the old frame height: place the
+  tracker at the desired location once to replace an affected legacy save.
+- Keep all TOC files and bundled libraries unchanged.
+
+## 3.1.7 Font outline compatibility hotfix (2026-11-30)
+
+- Convert the saved Font Outline value `NONE` to an empty flags string before
+  calling `SetFont`. Classic Era 1.15.9 build 70576 rejects the literal `NONE`
+  flag during tracker and quest-row refreshes.
+- Apply the same conversion to tracker headers, quest/objective rows, progress
+  bars, timer bars, challenge timers and QuestKing-owned PetTracker text.
+- Preserve the existing None option and saved selection, valid outline and
+  monochrome combinations, and live font changes. Add no timers or scans.
+- Reproduce the original failure in six font paths and pass 117 Lua 5.1
+  behavior checks, including live style changes and pooled-row reuse. Compile
+  all 25 Lua files; live confirmation on the affected client remains required.
+- Keep all TOC files, bundled libraries and objective-tracking logic unchanged.
+
 ## 3.1.7 Objective-progress tracking follow-up R3 (2026-11-08)
 
 - Stop scheduling automatic quest refocus from `QUEST_WATCH_UPDATE`. This

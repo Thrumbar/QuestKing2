@@ -59,7 +59,7 @@ end
 
 local function GetFontStyle()
     local opt = GetOptions()
-    return opt.fontStyle or ""
+    return QuestKing.GetFontFlags(opt.fontStyle)
 end
 
 local function GetFontLayer()

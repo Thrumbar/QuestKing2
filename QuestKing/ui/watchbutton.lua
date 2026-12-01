@@ -18,7 +18,7 @@ local function GetFontSize()
 end
 
 local function GetFontStyle()
-    return opt.fontStyle or "NONE"
+    return QuestKing.GetFontFlags(opt.fontStyle)
 end
 
 local function GetFontLayer()
