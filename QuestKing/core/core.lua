@@ -37,8 +37,6 @@ local trackerUpdatePendingPostCombat = false
 local trackerUpdateFlushQueued = false
 local trackerUpdatePendingQuestData = false
 local trackerUpdatePendingAchievementData = false
-local trackerUpdatePendingQuestEvent = false
-local trackerUpdatePendingCombatQuestEvent = false
 local trackerRenderRecoveryAttempted = false
 local displayedButtonOrder = {}
 local displayedButtonCount = 0
@@ -101,33 +99,32 @@ local Performance = type(QuestKing.Performance) == "table" and QuestKing.Perform
 QuestKing.Performance = Performance
 Performance.enabled = Performance.enabled == true
 
-local function GetProfileTimeMilliseconds()
-    if type(_G.debugprofilestop) == "function" then
-        local ok, value = pcall(_G.debugprofilestop)
-        if ok and type(value) == "number" then
+-- Keep both ends of a measurement on the same high-resolution clock.
+-- GetTime is suitable for a session, but can be constant within a frame.
+local function ReadProfileClock(clock)
+    if type(clock) == "function" then
+        local ok, value = pcall(clock)
+        if ok and not IsSecretValue(value) and type(value) == "number"
+            and value >= 0 and value < math.huge then
             return value
         end
     end
+end
 
-    if type(_G.GetTimePreciseSec) == "function" then
-        local ok, value = pcall(_G.GetTimePreciseSec)
-        if ok and type(value) == "number" then
-            return value * 1000
-        end
+local function GetProfileTimeMilliseconds()
+    local value = ReadProfileClock(Performance.clock)
+    if value then
+        return value * Performance.clockScale
     end
+end
 
-    if type(_G.GetTime) == "function" then
-        local ok, value = pcall(_G.GetTime)
-        if ok and type(value) == "number" then
-            return value * 1000
-        end
-    end
-
-    return nil
+local function GetSessionTime()
+    return ReadProfileClock(_G.GetTime)
 end
 
 local function ResetPerformanceProfile()
     local enabled = Performance.enabled == true
+    local monitoring = enabled and Performance.actionMonitoring
 
     if type(wipe) == "function" then
         wipe(Performance)
@@ -138,9 +135,44 @@ local function ResetPerformanceProfile()
     end
 
     Performance.enabled = enabled
-    Performance.startedAtMilliseconds = GetProfileTimeMilliseconds()
-    Performance.startedAtSeconds = type(_G.GetTime) == "function" and _G.GetTime() or 0
-    Performance.stoppedAtSeconds = Performance.startedAtSeconds
+    if enabled then
+        if ReadProfileClock(_G.GetTimePreciseSec) then
+            Performance.clock = _G.GetTimePreciseSec
+            Performance.clockScale = 1000
+            Performance.clockName = "GetTimePreciseSec"
+        elseif ReadProfileClock(_G.debugprofilestop) then
+            Performance.clock = _G.debugprofilestop
+            Performance.clockScale = 1
+            Performance.clockName = "debugprofilestop"
+        end
+        Performance.startedAtSeconds = GetSessionTime()
+    end
+    Performance.durationSeconds = 0
+    -- Never cancel work queued before a reset or count its previous event.
+    Performance.carryIn = enabled and trackerUpdatePending and 1 or 0
+    Performance.pending = Performance.carryIn
+    Performance.pendingReason = Performance.carryIn == 1 and "carry-in" or nil
+    Performance.requestReasons = {}
+    Performance.completedRefreshCount = 0
+    Performance.abortedRefreshCount = 0
+    Performance.retryCount = 0
+    Performance.failureCount = 0
+    Performance.blockedActions = 0
+    Performance.forbiddenActions = 0
+    if enabled and type(QuestKing.SetActionMonitoringEnabled) == "function" then
+        Performance.actionMonitoring = monitoring or QuestKing:SetActionMonitoringEnabled(true)
+    end
+    Performance.timedRefreshCount = 0
+    Performance.invalidTimingCount = 0
+    Performance.timedAbortCount = 0
+    Performance.abortMilliseconds = 0
+    Performance.combatRunCount = 0
+    Performance.combatQuestRunCount = 0
+    Performance.deferredLayoutCount = 0
+    Performance.questPopulationScanCount = 0
+    Performance.questHeaderScanCount = 0
+    Performance.questValidationScanCount = 0
+    Performance.objectiveInfoReadCount = 0
     Performance.refreshRequestCount = 0
     Performance.coalescedRequestCount = 0
     Performance.trackerRefreshCount = 0
@@ -170,6 +202,7 @@ local function ResetPerformanceProfile()
     Performance.maxRefreshMilliseconds = 0
     Performance.lastRefreshMilliseconds = 0
     Performance.questEvents = {}
+    Performance.playerEvents = {}
 end
 
 if Performance.refreshRequestCount == nil then
@@ -186,36 +219,52 @@ function QuestKing:RecordPerformanceMetric(metric, amount)
 end
 
 function QuestKing:RecordPerformanceQuestEvent(eventName)
-    if not Performance.enabled then
+    if not Performance.enabled or type(eventName) ~= "string" then
         return
     end
 
-    self:RecordPerformanceMetric("questEventCount", 1)
-
-    if type(eventName) == "string" then
-        local eventCounts = Performance.questEvents
-        if type(eventCounts) ~= "table" then
-            eventCounts = {}
-            Performance.questEvents = eventCounts
-        end
-        eventCounts[eventName] = (tonumber(eventCounts[eventName]) or 0) + 1
-    end
-
+    Performance.questEventCount = Performance.questEventCount + 1
+    local counts = Performance.questEvents
+    counts[eventName] = (counts[eventName] or 0) + 1
     if IsInCombatLockdownSafe() then
-        self:RecordPerformanceMetric("combatQuestEventCount", 1)
+        Performance.combatQuestEventCount = Performance.combatQuestEventCount + 1
+        return true
+    end
+    return false
+end
+
+-- Only store the operation name. The error itself can contain secret values.
+function QuestKing:RecordPerformanceFailure(source)
+    if Performance.enabled then
+        Performance.failureCount = Performance.failureCount + 1
+        Performance.lastFailure = source
+    end
+end
+
+local function UpdateSessionDuration()
+    local start = Performance.startedAtSeconds
+    local finish = GetSessionTime()
+    if start and finish and finish >= start then
+        Performance.durationSeconds = finish - start
+    else
+        Performance.durationSeconds = nil
     end
 end
 
 function QuestKing:SetPerformanceProfilingEnabled(enabled)
-    if Performance.enabled and not enabled and type(_G.GetTime) == "function" then
-        Performance.stoppedAtSeconds = _G.GetTime()
-    end
-    Performance.enabled = enabled and true or false
-    if Performance.enabled then
-        ResetPerformanceProfile()
+    if enabled then
+        if not Performance.enabled then
+            Performance.actionMonitoring = nil
+        end
         Performance.enabled = true
+        ResetPerformanceProfile()
+    elseif Performance.enabled then
+        UpdateSessionDuration()
+        Performance.enabled = false
+        if type(self.SetActionMonitoringEnabled) == "function" then
+            self:SetActionMonitoringEnabled(false)
+        end
     end
-
     return Performance.enabled
 end
 
@@ -225,11 +274,9 @@ function QuestKing:ResetPerformanceProfile()
 end
 
 function QuestKing:GetPerformanceProfile()
-    local endTime = Performance.stoppedAtSeconds or Performance.startedAtSeconds or 0
-    if Performance.enabled and type(_G.GetTime) == "function" then
-        endTime = _G.GetTime()
+    if Performance.enabled then
+        UpdateSessionDuration()
     end
-    Performance.durationSeconds = math.max(0, endTime - (Performance.startedAtSeconds or 0))
     return Performance
 end
 
@@ -266,6 +313,9 @@ local function SafeCallMethod(target, method, ...)
         return true, result
     end
 
+    if Performance.enabled then
+        QuestKing:RecordPerformanceFailure(method)
+    end
     ReportErrorSafe(result)
 
     return false, nil
@@ -570,6 +620,7 @@ local function LayoutRequestedButtons(postCombat)
     end
 
     if deferLayout then
+        QuestKing:RecordPerformanceMetric("deferredLayoutCount", 1)
         WatchButton._combatLayoutDeferred = true
         QuestKing:StartCombatTimer()
 
@@ -709,23 +760,7 @@ local function LayoutRequestedButtons(postCombat)
     end
 end
 
-local function RunTrackerUpdate(
-    forceBuild,
-    postCombat,
-    refreshQuestData,
-    refreshAchievementData,
-    isQuestEventRefresh,
-    isCombatQuestEventRefresh
-)
-    local profileStart = Performance.enabled and GetProfileTimeMilliseconds() or nil
-    QuestKing:RecordPerformanceMetric("trackerRefreshCount", 1)
-    if isQuestEventRefresh then
-        QuestKing:RecordPerformanceMetric("questEventRefreshCount", 1)
-    end
-    if isCombatQuestEventRefresh then
-        QuestKing:RecordPerformanceMetric("combatQuestRefreshCount", 1)
-    end
-
+local function RunTrackerUpdate(forceBuild, postCombat, refreshQuestData, refreshAchievementData)
     -- Ordinary quest/scenario data and FontString updates are safe during combat.
     -- Protected item-button mutations and tracker resizing defer themselves in
     -- ui/itembutton.lua, ui/watchbutton.lua, and ui/tracker.lua.
@@ -781,7 +816,7 @@ local function RunTrackerUpdate(
 
     if trackerCollapsed <= 1 then
         SafeCallMethod(QuestKing, "UpdateTrackerPopups")
-        SafeCallMethod(QuestKing, "UpdateTrackerChallengeTimers")
+        local _, provingWave = SafeCallMethod(QuestKing, "UpdateTrackerChallengeTimers")
 
         local showScenarioBlock = false
         local showBonusObjectives = false
@@ -800,12 +835,19 @@ local function RunTrackerUpdate(
             showBonusObjectives = true
         end
 
-        if showScenarioBlock then
-            SafeCallMethod(QuestKing, "UpdateTrackerScenarios", true)
+        if showScenarioBlock or provingWave then
+            SafeCallMethod(QuestKing, "UpdateTrackerScenarios", true, provingWave)
+        end
+
+        if displayMode ~= "achievements" and not provingWave and QuestKing.UpdateTrackerInstanceBosses then
+            SafeCallMethod(QuestKing, "UpdateTrackerInstanceBosses")
         end
 
         if showBonusObjectives then
             SafeCallMethod(QuestKing, "UpdateTrackerBonusObjectives")
+        end
+        if displayMode ~= "achievements" then
+            SafeCallMethod(QuestKing, "UpdateTrackerAreaPOI")
         end
     end
 
@@ -834,9 +876,10 @@ local function RunTrackerUpdate(
 
         if not trackerRenderRecoveryAttempted then
             trackerRenderRecoveryAttempted = true
+            QuestKing:RecordPerformanceMetric("retryCount", 1)
             QuestKing:QueueTrackerUpdate(true, false, "displaydata")
         end
-        return
+        return false
     end
     trackerRenderRecoveryAttempted = false
 
@@ -866,31 +909,76 @@ local function RunTrackerUpdate(
     for index = 1, #hooks do
         local fn = hooks[index]
         if type(fn) == "function" then
-            pcall(fn)
-        end
-    end
-
-    if profileStart then
-        local profileEnd = GetProfileTimeMilliseconds()
-        if profileEnd then
-            local duration = profileEnd - profileStart
-            if duration < 0 then
-                duration = 0
-            end
-
-            Performance.lastRefreshMilliseconds = duration
-            Performance.totalRefreshMilliseconds =
-                (tonumber(Performance.totalRefreshMilliseconds) or 0) + duration
-            if duration > (tonumber(Performance.maxRefreshMilliseconds) or 0) then
-                Performance.maxRefreshMilliseconds = duration
+            local ok = pcall(fn)
+            if not ok and Performance.enabled then
+                QuestKing:RecordPerformanceFailure("updateHook")
             end
         end
     end
+    return true
+end
+
+local function ProfileTrackerUpdate(forceBuild, postCombat, refreshQuestData, refreshAchievementData)
+    local session = Performance.questEvents
+    local inCombat = IsInCombatLockdownSafe()
+    local event = Performance.pendingQuestEvent
+    local source = Performance.pendingReason or "carry-in"
+    Performance.trackerRefreshCount = Performance.trackerRefreshCount + 1
+    if event then
+        Performance.questEventRefreshCount = Performance.questEventRefreshCount + 1
+        if Performance.pendingCombatQuestEvent then
+            Performance.combatQuestRefreshCount = Performance.combatQuestRefreshCount + 1
+        end
+    end
+    if inCombat then
+        Performance.combatRunCount = Performance.combatRunCount + 1
+        if event then
+            Performance.combatQuestRunCount = Performance.combatQuestRunCount + 1
+        end
+    end
+
+    -- Detach attribution before rendering. A retry belongs to the next batch.
+    Performance.pending = 0
+    Performance.pendingReason = nil
+    Performance.pendingQuestEvent = nil
+    Performance.pendingCombatQuestEvent = nil
+    local start = GetProfileTimeMilliseconds()
+    local completed = RunTrackerUpdate(forceBuild, postCombat, refreshQuestData, refreshAchievementData)
+    if not Performance.enabled or session ~= Performance.questEvents then
+        return completed
+    end
+    local finish = GetProfileTimeMilliseconds()
+    if completed then
+        Performance.completedRefreshCount = Performance.completedRefreshCount + 1
+    else
+        Performance.abortedRefreshCount = Performance.abortedRefreshCount + 1
+    end
+
+    if not start or not finish or finish < start then
+        Performance.invalidTimingCount = Performance.invalidTimingCount + 1
+        return completed
+    end
+
+    local duration = finish - start
+    if completed then
+        Performance.timedRefreshCount = Performance.timedRefreshCount + 1
+        Performance.lastRefreshMilliseconds = duration
+        Performance.totalRefreshMilliseconds = Performance.totalRefreshMilliseconds + duration
+        if Performance.timedRefreshCount == 1 or duration > Performance.maxRefreshMilliseconds then
+            Performance.maxRefreshMilliseconds = duration
+            Performance.peakReason = source
+            Performance.peakQuestEvent = event
+            Performance.peakInCombat = inCombat
+        end
+    else
+        Performance.timedAbortCount = Performance.timedAbortCount + 1
+        Performance.abortMilliseconds = Performance.abortMilliseconds + duration
+    end
+    return completed
 end
 
 local function FlushQueuedTrackerUpdate()
     trackerUpdateFlushQueued = false
-
     if not trackerUpdatePending then
         return
     end
@@ -899,32 +987,52 @@ local function FlushQueuedTrackerUpdate()
     local postCombat = trackerUpdatePendingPostCombat
     local refreshQuestData = trackerUpdatePendingQuestData
     local refreshAchievementData = trackerUpdatePendingAchievementData
-    local isQuestEventRefresh = trackerUpdatePendingQuestEvent
-    local isCombatQuestEventRefresh = trackerUpdatePendingCombatQuestEvent
 
     trackerUpdatePending = false
     trackerUpdatePendingForceBuild = false
     trackerUpdatePendingPostCombat = false
     trackerUpdatePendingQuestData = false
     trackerUpdatePendingAchievementData = false
-    trackerUpdatePendingQuestEvent = false
-    trackerUpdatePendingCombatQuestEvent = false
 
-    RunTrackerUpdate(
-        forceBuild,
-        postCombat,
-        refreshQuestData,
-        refreshAchievementData,
-        isQuestEventRefresh,
-        isCombatQuestEventRefresh
-    )
+    local update = Performance.enabled and ProfileTrackerUpdate or RunTrackerUpdate
+    local completed = update(forceBuild, postCombat, refreshQuestData, refreshAchievementData)
+    if QuestKing.trackingTraceEnabled then
+        QuestKing:RecordQuestTrackingTrace(completed and "refreshed" or "aborted")
+    end
+end
+
+-- Bound the histogram even if a third-party integration sends dynamic reasons.
+local PROFILE_REASONS = {
+    achievement = true, autocomplete = true, campaign = true, displaydata = true,
+    init = true, item = true, itemdisplay = true, options = true, pettracker = true, popup = true,
+    presentation = true, quest = true, questevent = true, reward = true,
+    scenario = true, supertracking = true, timer = true, world = true,
+}
+
+local function ProfileRequest(reason)
+    Performance.refreshRequestCount = Performance.refreshRequestCount + 1
+    if trackerUpdatePending or trackerUpdateFlushQueued then
+        Performance.coalescedRequestCount = Performance.coalescedRequestCount + 1
+    end
+    local key = PROFILE_REASONS[reason] and reason or (reason == nil and "default" or "other")
+    local counts = Performance.requestReasons
+    counts[key] = (counts[key] or 0) + 1
+    Performance.pending = 1
+    Performance.pendingReason = Performance.pendingReason or key
+
+    -- A quest event can request work through a hook or supertracking. Count
+    -- it once per batch, irrespective of which presentation reason it uses.
+    if Performance.activeQuestEvent then
+        Performance.pendingQuestEvent = Performance.pendingQuestEvent or Performance.activeQuestEvent
+        if Performance.activeCombatEvent then
+            Performance.pendingCombatQuestEvent = true
+        end
+    end
 end
 
 function QuestKing:QueueTrackerUpdate(forceBuild, postCombat, reason)
-    self:RecordPerformanceMetric("refreshRequestCount", 1)
-
-    if trackerUpdatePending or trackerUpdateFlushQueued then
-        self:RecordPerformanceMetric("coalescedRequestCount", 1)
+    if Performance.enabled then
+        ProfileRequest(reason)
     end
 
     if forceBuild then
@@ -953,13 +1061,6 @@ function QuestKing:QueueTrackerUpdate(forceBuild, postCombat, reason)
         trackerUpdatePendingAchievementData = true
     elseif reason == "achievement" then
         trackerUpdatePendingAchievementData = true
-    end
-
-    if reason == "questevent" then
-        trackerUpdatePendingQuestEvent = true
-        if IsInCombatLockdownSafe() then
-            trackerUpdatePendingCombatQuestEvent = true
-        end
     end
 
     trackerUpdatePending = true

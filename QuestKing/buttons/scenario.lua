@@ -1225,7 +1225,402 @@ end
 -- Scenario tracker population
 -- ---------------------------------------------------------------------
 
-function QuestKing:UpdateTrackerScenarios(knownShown)
+local function GetScenarioHeader(scenarioName)
+    local header = WatchButton:GetKeyed("header", scenarioName)
+    header.title:SetTextColor(
+        opt_colors.SectionHeader[1],
+        opt_colors.SectionHeader[2],
+        opt_colors.SectionHeader[3]
+    )
+    return header
+end
+
+-- Mists dungeons and raids can have journal encounters without a scenario step. Keep
+-- the roster independent of quest completion, scenario criteria and timers.
+if _G.WOW_PROJECT_MISTS_CLASSIC and _G.WOW_PROJECT_ID == _G.WOW_PROJECT_MISTS_CLASSIC then
+    local activeRun
+    local checkInstance = true
+    local retryDelays = { 0.35, 1.25 }
+    local MAX_JOURNAL_ENCOUNTERS = 64
+    local locale = GetLocale and GetLocale()
+    local alive = (locale == "enUS" or locale == "enGB") and "Alive" or BOSS_ALIVE or "Alive"
+
+    local function Read(func, ...)
+        if type(func) ~= "function" then
+            return
+        end
+        local ok, a, b, c, d, e, f, g, h, i, j = pcall(func, ...)
+        if ok then
+            return a, b, c, d, e, f, g, h, i, j
+        end
+    end
+
+    local function IsEnabled(run)
+        if run.isRaid then
+            return opt.showRaidBosses
+        end
+        return opt.showDungeonBosses and C_EncounterJournal ~= nil
+    end
+
+    -- A raid entered through the finder can be just one wing of a larger map.
+    local function GetRaidWing(difficulty, lfgID)
+        local finder = difficulty == (DIFFICULTY_RAID_LFR or 7)
+            or difficulty == (DIFFICULTY_PRIMARYRAID_LFR or 17)
+            or select(8, Read(GetDifficultyInfo, difficulty)) == true
+        if not lfgID or lfgID <= 0 then
+            lfgID = Read(GetPartyLFGID)
+        end
+        if lfgID and lfgID > 0 then
+            local category = Read(GetLFGCategoryForID, lfgID)
+            if finder or (category and (category == LE_LFG_CATEGORY_RF or category == LE_LFG_CATEGORY_FLEXRAID)) then
+                return lfgID, true
+            end
+        end
+        return nil, finder
+    end
+
+    local function GetBossRun()
+        if not checkInstance then
+            return activeRun
+        end
+        checkInstance = false
+        local name, kind, difficulty, _, _, _, _, mapID, _, lfgID = Read(GetInstanceInfo)
+        local raid = kind == "raid"
+        local challenge = difficulty == (DIFFICULTY_DUNGEON_CHALLENGE or 8)
+        if (not raid and kind ~= "party" and not (kind == "scenario" and challenge))
+            or not mapID or mapID <= 0 or mapID == 1148 then
+            activeRun = nil
+            return
+        end
+
+        local wingID, finder
+        if raid then
+            wingID, finder = GetRaidWing(difficulty, lfgID)
+        end
+        local sameInstance = activeRun and activeRun.mapID == mapID
+            and activeRun.difficulty == difficulty and activeRun.isRaid == raid
+        if sameInstance and finder and not wingID then
+            wingID = activeRun.wingID
+        end
+        if not sameInstance or activeRun.wingID ~= wingID then
+            -- A finder ID can arrive after a kill. Keep that kill when the
+            -- first wing resolves, but clear it on a move to a different wing.
+            local keepKills = sameInstance and not activeRun.wingID and wingID
+            activeRun = {
+                mapID = mapID, difficulty = difficulty, name = name,
+                isRaid = raid, wingID = wingID, finder = finder,
+                key = raid and "raid-bosses" or "dungeon-bosses",
+                kills = keepKills and activeRun.kills or {},
+                attempts = 0, dirty = true, refreshRaid = raid,
+            }
+        end
+        return activeRun
+    end
+
+    -- Use the current instance lock or a matching active save. Raid Finder
+    -- loot eligibility is personal and cannot establish the group's progress.
+    local function GetRaidProgress(run)
+        local remaining, extending, total = Read(GetInstanceLockTimeRemaining)
+        local index
+        if not remaining or remaining <= 0 or extending or not total or total <= 0 then
+            if run.finder or not GetSavedInstanceInfo then
+                return
+            end
+            for i = 1, Read(GetNumSavedInstances) or 0 do
+                local ok, name, _, reset, difficulty, locked, _, _, isRaid, _, _, count, _, _, mapID =
+                    pcall(GetSavedInstanceInfo, i)
+                if ok and isRaid and locked and reset and reset > 0 and difficulty == run.difficulty
+                    and (mapID == run.mapID or ((not mapID or mapID == 0) and name == run.name))
+                    and count and count > 0 then
+                    index, total = i, count
+                    break
+                end
+            end
+            if not index then
+                return
+            end
+        end
+
+        local names, completed = {}, {}
+        for i = 1, min(total, MAX_JOURNAL_ENCOUNTERS) do
+            local name, _, killed
+            if index then
+                name, _, killed = Read(GetSavedInstanceEncounterInfo, index, i)
+            else
+                name, _, killed = Read(GetInstanceLockTimeRemainingEncounter, i)
+            end
+            if name and name ~= "" then
+                names[#names + 1] = name
+                if type(killed) == "boolean" then
+                    completed[name] = killed
+                end
+            end
+        end
+        return { names = names, completed = completed, total = total }
+    end
+
+    local function RaidRoster(run, bosses, incomplete)
+        local names
+        if run.wingID then
+            local total = Read(GetLFGDungeonNumEncounters, run.wingID)
+            if total and total > 0 then
+                names = {}
+                for i = 1, min(total, MAX_JOURNAL_ENCOUNTERS) do
+                    local name = Read(GetLFGDungeonEncounterInfo, run.wingID, i)
+                    if name and name ~= "" then
+                        names[#names + 1] = name
+                    end
+                end
+                incomplete = #names < total
+            else
+                incomplete = true
+            end
+        elseif run.progress and #run.progress.names > #bosses then
+            names = run.progress.names
+            incomplete = #names < run.progress.total
+        end
+        if not names or #names == 0 then
+            local pendingSave = run.progress and #bosses < run.progress.total
+            return bosses, incomplete or pendingSave or #bosses == 0
+        end
+
+        -- Match by localized encounter name, never by floor or list position.
+        local byName, roster = {}, {}
+        for _, boss in ipairs(bosses) do
+            byName[boss.name] = boss
+        end
+        for i, name in ipairs(names) do
+            roster[i] = byName[name] or { name = name }
+        end
+        return roster, incomplete
+    end
+
+    local function GetBosses(run)
+        local journal = C_EncounterJournal or {}
+        local journalID = Read(journal.GetInstanceForGameMap, run.mapID)
+        local bosses, seen = {}, {}
+        local incomplete = false
+
+        local function AddBoss(query, ...)
+            local name, _, id, _, _, owner, encounterID, mapID = Read(query, ...)
+            if not name or name == "" or not id or id <= 0 then
+                if query == EJ_GetEncounterInfo then
+                    incomplete = true
+                end
+                return false
+            end
+            if seen[id] or (journalID and journalID > 0 and owner and owner ~= journalID)
+                or (mapID and mapID > 0 and mapID ~= run.mapID)
+                or (query == EJ_GetEncounterInfoByIndex and owner ~= journalID) then
+                return false
+            end
+            seen[id] = true
+            bosses[#bosses + 1] = { name = name, id = id, encounterID = encounterID }
+            return true
+        end
+
+        -- Request the entire instance without touching the user's journal
+        -- selection or difficulty. Stop on the first missing or duplicate ID.
+        if journalID and journalID > 0 and EJ_GetEncounterInfoByIndex then
+            for index = 1, MAX_JOURNAL_ENCOUNTERS do
+                if not AddBoss(EJ_GetEncounterInfoByIndex, index, journalID) then
+                    break
+                end
+            end
+        end
+
+        -- The indexed query can be empty before the journal has been used.
+        -- Read the same pins as Blizzard's map, including the other floors.
+        if #bosses == 0 and C_Map and EJ_GetEncounterInfo then
+            local function ReadFloor(uiMapID)
+                local pins = Read(journal.GetEncountersOnMap, uiMapID)
+                if type(pins) ~= "table" then
+                    incomplete = true
+                    return
+                end
+                for _, pin in ipairs(pins) do
+                    if pin.encounterID and not seen[pin.encounterID] then
+                        AddBoss(EJ_GetEncounterInfo, pin.encounterID)
+                    end
+                end
+            end
+            local playerMap = Read(C_Map.GetBestMapForUnit, "player")
+            if playerMap then
+                local group = Read(C_Map.GetMapGroupID, playerMap)
+                local floors = group and Read(C_Map.GetMapGroupMembersInfo, group)
+                local included = false
+                if type(floors) == "table" then
+                    for _, floor in ipairs(floors) do
+                        if floor.mapID then
+                            ReadFloor(floor.mapID)
+                            included = included or floor.mapID == playerMap
+                        end
+                    end
+                end
+                if not included then
+                    ReadFloor(playerMap)
+                end
+            end
+        end
+        if run.isRaid then
+            return RaidRoster(run, bosses, incomplete)
+        end
+        return bosses, incomplete or #bosses == 0
+    end
+
+    function QuestKing:ObserveInstanceBossEvent(event, id, name, difficulty, _, success)
+        if event == "PLAYER_ENTERING_WORLD" or event == "CHALLENGE_MODE_START"
+            or event == "CHALLENGE_MODE_RESET" then
+            activeRun, checkInstance = nil, true
+            return true
+        end
+        local lockEvent = event == "INSTANCE_LOCK_START" or event == "INSTANCE_LOCK_STOP"
+        local finderEvent = event == "LFG_UPDATE"
+        if (lockEvent or finderEvent) and not (activeRun and activeRun.isRaid) then
+            return false
+        end
+        if event == "ZONE_CHANGED_NEW_AREA" or event == "PLAYER_DIFFICULTY_CHANGED"
+            or event == "UPDATE_INSTANCE_INFO" or finderEvent then
+            checkInstance = true
+        end
+        local previous = activeRun
+        local run = GetBossRun()
+        if not run then
+            return previous ~= nil
+        end
+        if finderEvent and previous == run and not (run.finder and run.incomplete) then
+            return false
+        end
+        if run.isRaid and (lockEvent or event == "UPDATE_INSTANCE_INFO") then
+            run.refreshRaid = true
+        end
+        if not IsEnabled(run) then
+            run.dirty = true
+            return previous ~= run and previous ~= nil
+        end
+        if event == "BOSS_KILL" or event == "ENCOUNTER_END" then
+            if event == "ENCOUNTER_END" and (success ~= 1 or difficulty ~= run.difficulty) then
+                return false
+            end
+            -- Event IDs are DungeonEncounterIDs, not journal encounter IDs.
+            -- Only use the localized name on clients missing the former.
+            if id and id > 0 then
+                if run.kills[id] then
+                    return false
+                end
+                run.kills[id] = true
+            end
+            if name and name ~= "" then
+                run.kills[name] = true
+            end
+        end
+        run.dirty = true
+        return true
+    end
+
+    local function RefreshBosses(run)
+        run.dirty = false
+        if run.isRaid and (run.refreshRaid or (run.progress and #run.progress.names < run.progress.total)) then
+            run.refreshRaid = false
+            if not run.finder and not run.requested then
+                run.requested = true
+                Read(RequestRaidInfo)
+            end
+            run.progress = GetRaidProgress(run)
+            if run.progress and not run.finder and run.bosses and #run.progress.names > #run.bosses then
+                run.incomplete = true
+            end
+        end
+        if not run.bosses or run.incomplete then
+            run.bosses, run.incomplete = GetBosses(run)
+        end
+        local defeated, unknown = 0, run.incomplete
+        for _, boss in ipairs(run.bosses) do
+            local key = boss.encounterID and boss.encounterID > 0 and boss.encounterID or boss.name
+            local complete = run.kills[key]
+            if complete == nil and run.progress then
+                complete = run.progress.completed[boss.name]
+            end
+            if complete == nil and boss.id and C_EncounterJournal then
+                complete = Read(C_EncounterJournal.IsEncounterComplete, boss.id)
+            end
+            if complete == true then
+                defeated = defeated + 1
+                boss.status = BOSS_DEAD or "Defeated"
+                boss.color = opt_colors.ObjectiveGradientComplete
+            elseif complete == false then
+                boss.status = alive
+                boss.color = opt_colors.TrackerTitlebarText
+            else
+                unknown = true
+                if not boss.id then
+                    -- Wing names may arrive before their journal entries.
+                    run.incomplete = true
+                end
+                boss.status = UNKNOWN or "Unknown"
+                boss.color = opt_colors.TrackerTitlebarTextDimmed
+            end
+        end
+        run.summary = unknown and (RAID_BOSSES or "Bosses")
+            or format(BOSSES_KILLED or "%d/%d Bosses Defeated", defeated, #run.bosses)
+
+        -- Only retry unavailable data during loading. No background polling.
+        local delay = retryDelays[run.attempts + 1]
+        if unknown and delay and not run.pending and C_Timer and C_Timer.After then
+            run.pending = true
+            run.attempts = run.attempts + 1
+            C_Timer.After(delay, function()
+                run.pending = false
+                if activeRun == run and IsEnabled(run) then
+                    run.dirty = true
+                    QuestKing:QueueTrackerUpdate(false, false, "scenario")
+                end
+            end)
+        end
+    end
+
+    function QuestKing:UpdateTrackerInstanceBosses()
+        local run = GetBossRun()
+        if not run or not IsEnabled(run) then
+            return
+        end
+        if run.dirty then
+            RefreshBosses(run)
+        end
+        if not run.bosses or #run.bosses == 0 then
+            return
+        end
+
+        local header = GetScenarioHeader(run.key)
+        header.title:SetText(run.name or GetScenarioDisplayLabel(run.isRaid and "raid" or "dungeon"))
+        local button = WatchButton:GetKeyed(run.key, run.mapID)
+        button:SetMouseMode(false, false)
+        local color = opt_colors.ScenarioStageTitle
+        button.title:SetTextColor(color[1], color[2], color[3])
+        button.title:SetText(run.summary)
+        for _, boss in ipairs(run.bosses) do
+            local c = boss.color
+            local line = AddScenarioTextLine(button, boss.name, boss.status, c[1], c[2], c[3])
+            line:SetLayoutInsets(12, 0)
+            line.right:SetWidth(0) -- Measure again when Alive changes to Defeated.
+        end
+    end
+end
+
+function QuestKing:UpdateTrackerScenarios(knownShown, provingWave)
+    -- The preparation stage can end before the first wave starts. An active
+    -- world timer is independent of the preceding step and its criteria.
+    if provingWave then
+        local name = GetScenarioDisplayLabel("proving_grounds")
+        local header = GetScenarioHeader(name)
+        header.title:SetText(name)
+        local button = WatchButton:GetKeyed("scenario", name)
+        button.mouseHandler = nil
+        button.scenarioDisplayKind = "proving_grounds"
+        self:SetProvingGroundsTimer(button, provingWave)
+        return
+    end
+
     if not knownShown and not self:ShouldShowScenarioTracker() then
         return
     end
@@ -1248,31 +1643,26 @@ function QuestKing:UpdateTrackerScenarios(knownShown)
 
     self:RefreshShouldShowScenarioCriteria()
 
-    if not scenarioName or scenarioName == "" then
-        return
-    end
-
     if mapID == 1148 then
         displayKind = "proving_grounds"
     end
 
-    if displayKind == "proving_grounds" and C_Scenario and C_Scenario.GetProvingGroundsInfo then
-        local ok, _, _, _, duration = pcall(C_Scenario.GetProvingGroundsInfo)
-        if ok and duration and duration ~= 0 then
-            return
+    -- Use the same two pooled rows from preparation through the final wave.
+    -- Changing the row order in combat can defer new rows behind a secure item.
+    if displayKind == "proving_grounds" then
+        scenarioName = GetScenarioDisplayLabel(displayKind)
+        if not completed then
+            self:CheckPendingProvingWave()
         end
+    elseif not scenarioName or scenarioName == "" then
+        return
     end
 
     if not completed and stepIndex <= 0 then
         return
     end
 
-    local header = WatchButton:GetKeyed("header", scenarioName)
-    header.title:SetTextColor(
-        opt_colors.SectionHeader[1],
-        opt_colors.SectionHeader[2],
-        opt_colors.SectionHeader[3]
-    )
+    local header = GetScenarioHeader(scenarioName)
 
     local scenarioComplete = completed
         or (tonumber(numStages) and numStages > 0 and stepIndex > numStages)
@@ -1294,6 +1684,10 @@ function QuestKing:UpdateTrackerScenarios(knownShown)
     end
 
     local button = WatchButton:GetKeyed("scenario", scenarioName)
+    if button.challengeBar then
+        button:ClearChallengeBar()
+        button:SetMouseMode(false, true)
+    end
     button.scenarioDisplayKind = displayKind
     QuestKing.SetButtonToScenario(button, stepIndex, true, false, false, scenarioComplete)
 end
@@ -1649,6 +2043,7 @@ function QuestKing:OnScenarioCompleted(questID, xp, money)
         local scenarioName = SafeGetScenarioInfo()
         if scenarioName then
             button = WatchButton:GetKeyedRaw("header", scenarioName)
+                or WatchButton:GetKeyedRaw("header", GetScenarioDisplayLabel("proving_grounds"))
         end
 
         -- Blizzard's scenario tracker displays the event's XP and money
@@ -1957,4 +2352,212 @@ function mouseHandlerScenario:TitleButtonOnEnter(motion)
     end
 
     tooltip:Show()
+end
+
+-- Area POI activities are selected map pins, without a quest-log entry.
+do
+    local function SafeCall(func, ...)
+        if type(func) ~= "function" then
+            return false
+        end
+        return pcall(func, ...)
+    end
+
+    local widgetGetters = {
+        TextWithState = "GetTextWithStateWidgetVisualizationInfo",
+        TextWithSubtext = "GetTextWithSubtextWidgetVisualizationInfo",
+        IconAndText = "GetIconAndTextWidgetVisualizationInfo",
+        IconTextAndCurrencies = "GetIconTextAndCurrenciesWidgetVisualizationInfo",
+        StatusBar = "GetStatusBarWidgetVisualizationInfo",
+    }
+
+    local activityTextFields = {"text", "subText", "barText"}
+    local activityTicker
+
+    local function StopActivityTicker()
+        if activityTicker then
+            activityTicker:Cancel()
+            activityTicker = nil
+        end
+    end
+
+    local function IsActivityWidgetShown(info)
+        return type(info) == "table" and not IsSecretValue(info)
+            and SafeNumber(info.shownState, nil) ~= 0 and SafeNumber(info.state, nil) ~= 0
+    end
+
+    -- Like Blizzard's widget container, reread hasTimer text once a second.
+    -- Only touch the selected row. Its button may have returned to the pool.
+    local function RefreshActivityTimers()
+        local activity = QuestKing.trackedAreaPOI
+        local timers = activity and activity.timers
+        local button = timers and WatchButton:GetKeyedRaw("scenario", activity.key)
+        if not button or not button.wasRequested then
+            StopActivityTicker()
+            return
+        end
+        if not button:IsVisible() then
+            return
+        end
+
+        -- A widget can supply both text and subtext. Read it once for both.
+        local widgetID, ok, info
+        for i = 1, #timers do
+            local timer = timers[i]
+            if widgetID ~= timer.widgetID then
+                widgetID = timer.widgetID
+                ok, info = SafeCall(timer.getter, widgetID)
+            end
+            if ok then
+                local text = IsActivityWidgetShown(info) and SafeBoolean(info.hasTimer, false)
+                    and SafeString(info[timer.field], nil)
+                if not text or text == "" then
+                    -- Let the normal renderer remove or replace an expired timer.
+                    StopActivityTicker()
+                    QuestKing:QueueTrackerUpdate(false, false, "presentation")
+                    return
+                end
+                if text ~= timer.text then
+                    local line = timer.line
+                    local height = line:GetStringHeight()
+                    line:SetText(text)
+                    timer.text = text
+                    if line:GetStringHeight() ~= height then
+                        QuestKing:QueueTrackerUpdate(false, false, "presentation")
+                    end
+                end
+            end
+        end
+    end
+
+    local function AddActivityWidget(button, activity, seen, kind, getter, widgetID)
+        local ok, info = SafeCall(getter, widgetID)
+        if not ok or not IsActivityWidgetShown(info) then
+            return
+        end
+
+        local hasTimer = SafeBoolean(info.hasTimer, false)
+        for _, field in ipairs(activityTextFields) do
+            local text = SafeString(info[field], "")
+            if text ~= "" and not seen[text] then
+                seen[text] = true
+                local line = button:AddLine(text, nil, 1, 1, 1)
+                if hasTimer then
+                    activity.timers = activity.timers or {}
+                    tinsert(activity.timers, {
+                        widgetID = widgetID, getter = getter, field = field, line = line, text = text,
+                    })
+                end
+            end
+        end
+        if kind == "StatusBar" then
+            local value = SafeNumber(info.barValue, nil)
+            local maximum = SafeNumber(info.barMax, nil)
+            if value and maximum and maximum > 0 then
+                button:AddLine(format("%s / %s", value, maximum), nil, 1, 1, 1)
+            end
+        end
+    end
+
+    local function ReadActivityWidgets(button, activity, setID, seen)
+        local manager = _G.C_UIWidgetManager
+        if not manager or not IsSafeNumber(setID) then
+            return
+        end
+        local ok, widgets = SafeCall(manager.GetAllWidgetsBySetID, setID)
+        if not ok or type(widgets) ~= "table" then
+            return
+        end
+        local types = _G.Enum and _G.Enum.UIWidgetVisualizationType or {}
+        for _, widget in ipairs(widgets) do
+            if type(widget) == "table" and IsSafeNumber(widget.widgetID) then
+                for kind, getter in pairs(widgetGetters) do
+                    if types[kind] ~= nil and widget.widgetType == types[kind] then
+                        AddActivityWidget(button, activity, seen, kind, manager[getter], widget.widgetID)
+                        break
+                    end
+                end
+            end
+        end
+    end
+
+    function QuestKing:UpdateTrackerAreaPOI()
+        local super = _G.C_SuperTrack
+        local pois = _G.C_AreaPoiInfo
+        if not super or not pois then
+            self.trackedAreaPOI = nil
+            return StopActivityTicker()
+        end
+        local trackingOK, isTracking = SafeCall(super.IsSuperTrackingMapPin)
+        if trackingOK and not isTracking then
+            self.trackedAreaPOI = nil
+            return StopActivityTicker()
+        end
+        local ok, pinType, pinID = SafeCall(super.GetSuperTrackedMapPin)
+        local types = _G.Enum and _G.Enum.SuperTrackingMapPinType
+        if not ok or not types or pinType ~= types.AreaPOI or not IsSafeNumber(pinID) or pinID <= 0 then
+            self.trackedAreaPOI = nil
+            return StopActivityTicker()
+        end
+
+        local cached = self.trackedAreaPOI
+        local map = _G.WorldMapFrame
+        local _, displayedMap = SafeCall(map and map.GetMapID, map)
+        local maps = _G.C_Map
+        local _, playerMap = SafeCall(maps and maps.GetBestMapForUnit, "player")
+        local candidates = {displayedMap or false, playerMap or false, cached and cached.mapID or false}
+        local info, mapID
+        for _, candidate in ipairs(candidates) do
+            if IsSafeNumber(candidate) then
+                local infoOK, result = SafeCall(pois.GetAreaPOIInfo, candidate, pinID)
+                if infoOK and type(result) == "table" and SafeString(result.name, "") ~= "" then
+                    info, mapID = result, candidate
+                    break
+                end
+            end
+        end
+        if not info then
+            return StopActivityTicker()
+        end
+        local activity = {
+            mapID = mapID, pinID = pinID, key = "area-poi:" .. tostring(pinID),
+            tooltipWidgetSet = SafeNumber(info.tooltipWidgetSet, nil),
+            iconWidgetSet = SafeNumber(info.iconWidgetSet, nil),
+        }
+        self.trackedAreaPOI = activity
+        local header = WatchButton:GetKeyed("header", "area-poi")
+        header.title:SetText("Activities")
+        header.title:SetTextColor(unpack(opt_colors.SectionHeader))
+        local button = WatchButton:GetKeyed("scenario", activity.key)
+        button.mouseHandler = nil
+        button.title:SetText(SafeString(info.name, "Activity"))
+        button.title:SetTextColor(unpack(opt_colors.ScenarioStageTitle))
+        local seen = {}
+        local description = SafeString(info.description, "")
+        if description ~= "" then
+            seen[description] = true
+            button:AddLine(description, nil, 1, 1, 1)
+        end
+        ReadActivityWidgets(button, activity, info.tooltipWidgetSet, seen)
+        ReadActivityWidgets(button, activity, info.iconWidgetSet, seen)
+
+        if not activity.timers then
+            StopActivityTicker()
+        elseif not activityTicker and C_Timer and type(C_Timer.NewTicker) == "function" then
+            activityTicker = C_Timer.NewTicker(1, RefreshActivityTimers)
+        end
+    end
+
+    function QuestKing:IsTrackedAreaPOIWidget(widget)
+        local activity = self.trackedAreaPOI
+        if not activity or type(widget) ~= "table" or IsSecretValue(widget) then
+            return false
+        end
+        local button = WatchButton:GetKeyedRaw("scenario", activity.key)
+        if not button or not button.wasRequested then
+            return false
+        end
+        local setID = SafeNumber(widget.widgetSetID, nil)
+        return setID ~= nil and (setID == activity.tooltipWidgetSet or setID == activity.iconWidgetSet)
+    end
 end

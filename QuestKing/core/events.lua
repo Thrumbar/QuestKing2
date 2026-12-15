@@ -46,6 +46,9 @@ local QUEST_PERFORMANCE_EVENTS = {
     QUEST_WATCH_LIST_CHANGED = true,
     QUEST_WATCH_UPDATE = true,
     UNIT_QUEST_LOG_CHANGED = true,
+}
+
+local PLAYER_RECOVERY_EVENTS = {
     PLAYER_ALIVE = true,
     PLAYER_DEAD = true,
     PLAYER_UNGHOST = true,
@@ -103,6 +106,9 @@ local function SafeCall(func, ...)
         return true, a, b, c, d, e, f, g, h, i, j
     end
 
+    if QuestKing.Performance and QuestKing.Performance.enabled then
+        QuestKing:RecordPerformanceFailure(QuestKing.Performance.activeQuestEvent or "event call")
+    end
     ReportErrorSafe(a)
 
     return false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
@@ -586,7 +592,31 @@ local function RefreshScenarioAndUpdate(shouldShow)
     UpdateTracker(false, "scenario")
 end
 
+-- Use Blizzard's own attribution. Other addons and unreadable sources do
+-- not establish a QuestKing issue. Never request a refresh for these events.
+local function RecordRestrictedAction(event, source, operation)
+    local profile = QuestKing.Performance
+    if not profile or not profile.enabled or IsSecretValue(source) or source ~= addonName then
+        return
+    end
+    if event == "ADDON_ACTION_BLOCKED" then
+        profile.blockedActions = profile.blockedActions + 1
+    else
+        profile.forbiddenActions = profile.forbiddenActions + 1
+    end
+    profile.lastAction = event
+    profile.lastOperation = "?"
+    if not IsSecretValue(operation) and type(operation) == "string" then
+        profile.lastOperation = operation:sub(1, 100):gsub("[|%c]", "")
+    end
+end
+
 local function DispatchEvent(self, event, ...)
+    if event == "ADDON_ACTION_BLOCKED" or event == "ADDON_ACTION_FORBIDDEN" then
+        RecordRestrictedAction(event, ...)
+        return
+    end
+
     -- Expanding and restoring Classic quest-log headers can synchronously emit
     -- QUEST_LOG_UPDATE. Those are QuestKing-owned scan mechanics, not player or
     -- Blizzard quest-state events, so do not count or dispatch them.
@@ -595,22 +625,30 @@ local function DispatchEvent(self, event, ...)
         return
     end
 
-    if QUEST_PERFORMANCE_EVENTS[event] then
-        SafeCallMethod(QuestKing, "RecordPerformanceQuestEvent", event)
+    if event == "UNIT_QUEST_LOG_CHANGED" then
+        local unit = ...
+        if IsSecretValue(unit) or unit ~= "player" then
+            return
+        end
     end
 
     if QuestKing.trackingTraceEnabled then
-        if event == "QUEST_WATCH_UPDATE" or event == "QUEST_WATCH_LIST_CHANGED"
-            or event == "QUEST_ACCEPTED" or event == "QUEST_REMOVED"
-            or event == "QUEST_TURNED_IN" or event == "SUPER_TRACKED_QUEST_CHANGED" then
-            local questID = select(1, ...)
-            if event == "QUEST_ACCEPTED" then
-                local _, acceptedQuestID = NormalizeQuestAcceptedPayload(...)
-                questID = acceptedQuestID
+        local first, second = ...
+        if event == "QUEST_ACCEPTED" then
+            -- Classic sends index, ID. Forever and Mainline send only ID.
+            if select("#", ...) > 1 then
+                QuestKing:RecordQuestTrackingTrace(event, second, first)
+            else
+                QuestKing:RecordQuestTrackingTrace(event, first)
             end
-            SafeCallMethod(QuestKing, "RecordQuestTrackingTrace", event, questID)
-        elseif event == "QUEST_LOG_UPDATE" or event == "UNIT_QUEST_LOG_CHANGED" then
-            SafeCallMethod(QuestKing, "RecordQuestTrackingTrace", event)
+        elseif event == "QUEST_WATCH_LIST_CHANGED" then
+            QuestKing:RecordQuestTrackingTrace(event, first, second)
+        elseif event == "QUEST_WATCH_UPDATE" or event == "QUEST_REMOVED"
+            or event == "QUEST_TURNED_IN" or event == "SUPER_TRACKED_QUEST_CHANGED" then
+            QuestKing:RecordQuestTrackingTrace(event, first)
+        elseif event == "QUEST_LOG_UPDATE" or event == "UNIT_QUEST_LOG_CHANGED"
+            or event == "SUPER_TRACKING_CHANGED" then
+            QuestKing:RecordQuestTrackingTrace(event)
         end
     end
 
@@ -619,10 +657,77 @@ local function DispatchEvent(self, event, ...)
         return
     end
 
+    -- Preserve the outer context across synchronous, nested Blizzard events.
+    local profile = QuestKing.Performance
+    local session, previousEvent, previousCombat
+    if profile and profile.enabled then
+        session = profile.questEvents
+        previousEvent, previousCombat = profile.activeQuestEvent, profile.activeCombatEvent
+        profile.activeQuestEvent, profile.activeCombatEvent = nil, nil
+        if QUEST_PERFORMANCE_EVENTS[event] then
+            profile.activeQuestEvent = event
+            profile.activeCombatEvent = QuestKing:RecordPerformanceQuestEvent(event)
+        elseif PLAYER_RECOVERY_EVENTS[event] then
+            local counts = profile.playerEvents
+            counts[event] = (counts[event] or 0) + 1
+        end
+    end
+
     local ok, err = pcall(handler, self, event, ...)
+    if session and profile.questEvents == session then
+        profile.activeQuestEvent, profile.activeCombatEvent = previousEvent, previousCombat
+        if not ok then
+            QuestKing:RecordPerformanceFailure(event)
+        end
+    end
     if not ok then
         ReportErrorSafe(err)
     end
+end
+
+local function RegisterDiagnosticEvent(event)
+    if not RegisterEventSafe(EventsFrame, event) then
+        return false
+    end
+    if type(EventsFrame.IsEventRegistered) == "function" then
+        local ok, registered = pcall(EventsFrame.IsEventRegistered, EventsFrame, event)
+        return ok and registered == true
+    end
+    return true
+end
+
+function QuestKing:SetActionMonitoringEnabled(enabled)
+    if enabled then
+        local blocked = RegisterDiagnosticEvent("ADDON_ACTION_BLOCKED")
+        local forbidden = RegisterDiagnosticEvent("ADDON_ACTION_FORBIDDEN")
+        return blocked and forbidden
+    end
+    pcall(EventsFrame.UnregisterEvent, EventsFrame, "ADDON_ACTION_BLOCKED")
+    pcall(EventsFrame.UnregisterEvent, EventsFrame, "ADDON_ACTION_FORBIDDEN")
+end
+
+-- Legacy focus changes are observations only. Register them exclusively while
+-- tracing and never feed them into the modern tracker's refresh path.
+local legacyTraceRegistered = false
+function QuestKing:SetLegacyFocusTraceEnabled(enabled)
+    local event = "SUPER_TRACKED_QUEST_CHANGED"
+    if enabled and not legacyTraceRegistered then
+        local utils = _G.C_EventUtils
+        if utils and type(utils.IsEventValid) == "function" then
+            local ok, valid = pcall(utils.IsEventValid, event)
+            if not ok or not valid then
+                return false
+            end
+        elseif type(_G.GetSuperTrackedQuestID) ~= "function" then
+            return false
+        end
+        legacyTraceRegistered = RegisterDiagnosticEvent(event)
+    elseif not enabled and legacyTraceRegistered then
+        if pcall(EventsFrame.UnregisterEvent, EventsFrame, event) then
+            legacyTraceRegistered = false
+        end
+    end
+    return legacyTraceRegistered
 end
 
 local function OnAddonLoaded(self, event, loadedAddonName)
@@ -659,6 +764,8 @@ Events.BAG_UPDATE_DELAYED = function()
         UpdateTracker(false, "itemdisplay")
     end
 end
+
+Events.PLAYER_EQUIPMENT_CHANGED = Events.BAG_UPDATE_DELAYED
 
 Events.PLAYER_MONEY = function()
     if QuestKing.watchMoney then
@@ -750,6 +857,7 @@ end
 Events.QUEST_ACCEPTED = function(self, event, ...)
     local questLogIndex, questID = NormalizeQuestAcceptedPayload(...)
     local isTaskQuest = IsTaskQuestCompat(questID)
+    SafeCallMethod(QuestKing, "ForgetQuestUseItem", questID)
 
     TryAutoWatchQuest(questLogIndex, questID, false)
     SafeCallMethod(QuestKing, "OnQuestStartItemQuestAccepted", questID)
@@ -764,6 +872,7 @@ Events.QUEST_ACCEPTED = function(self, event, ...)
 end
 
 Events.QUEST_REMOVED = function(self, event, questID)
+    SafeCallMethod(QuestKing, "ForgetQuestUseItem", questID)
     if type(CommonCompat.ClearQuestAutoComplete) == "function" then
         CommonCompat.ClearQuestAutoComplete(questID)
     end
@@ -791,6 +900,7 @@ Events.QUEST_AUTOCOMPLETE = function(self, event, questID)
 end
 
 Events.QUEST_TURNED_IN = function(self, event, questID, xp, money)
+    SafeCallMethod(QuestKing, "ForgetQuestUseItem", questID)
     if type(CommonCompat.ClearQuestAutoComplete) == "function" then
         CommonCompat.ClearQuestAutoComplete(questID)
     end
@@ -840,6 +950,7 @@ Events.CRITERIA_COMPLETE = function(self, event, ...)
 end
 
 Events.SCENARIO_COMPLETED = function(self, event, ...)
+    SafeCallMethod(QuestKing, "ObserveWorldTimer", event)
     RefreshScenarioCriteriaState()
     SafeCallMethod(QuestKing, "OnScenarioCompleted", ...)
     UpdateTracker(false, "scenario")
@@ -851,7 +962,26 @@ Events.PROVING_GROUNDS_SCORE_UPDATE = function(self, event, score)
     end
 end
 
+if QuestKing.ObserveInstanceBossEvent then
+    local function OnInstanceBossEvent(self, event, ...)
+        if QuestKing:ObserveInstanceBossEvent(event, ...) then
+            UpdateTracker(false, "scenario")
+        end
+    end
+    Events.BOSS_KILL = OnInstanceBossEvent
+    Events.ENCOUNTER_END = OnInstanceBossEvent
+    Events.UPDATE_INSTANCE_INFO = OnInstanceBossEvent
+    Events.PLAYER_DIFFICULTY_CHANGED = OnInstanceBossEvent
+    Events.CHALLENGE_MODE_RESET = OnInstanceBossEvent
+    Events.INSTANCE_LOCK_START = OnInstanceBossEvent
+    Events.INSTANCE_LOCK_STOP = OnInstanceBossEvent
+    Events.LFG_UPDATE = OnInstanceBossEvent
+end
+
 Events.CHALLENGE_MODE_START = function()
+    if QuestKing.ObserveInstanceBossEvent then
+        QuestKing:ObserveInstanceBossEvent("CHALLENGE_MODE_START")
+    end
     UpdateTracker(false, "scenario")
 end
 
@@ -861,12 +991,13 @@ Events.CHALLENGE_MODE_DEATH_COUNT_UPDATED = function()
     end
 end
 
-Events.WORLD_STATE_TIMER_START = function()
+local function OnWorldStateTimer(self, event, timerID)
+    SafeCallMethod(QuestKing, "ObserveWorldTimer", event, timerID)
     UpdateTracker(false, "timer")
 end
-Events.WORLD_STATE_TIMER_STOP = function()
-    UpdateTracker(false, "timer")
-end
+
+Events.WORLD_STATE_TIMER_START = OnWorldStateTimer
+Events.WORLD_STATE_TIMER_STOP = OnWorldStateTimer
 
 Events.PLAYER_ENTERING_WORLD = function(
     self,
@@ -874,6 +1005,10 @@ Events.PLAYER_ENTERING_WORLD = function(
     isInitialLogin,
     isReloadingUi
 )
+    if QuestKing.ObserveInstanceBossEvent then
+        QuestKing:ObserveInstanceBossEvent(event)
+    end
+    SafeCallMethod(QuestKing, "ObserveWorldTimer", event)
     RefreshScenarioCriteriaState()
     SafeCallMethod(QuestKing, "OnPlayerEnteringWorld")
     UpdateTracker(true, "world")
@@ -913,6 +1048,9 @@ Events.PLAYER_DEAD = UpdateTrackerAndQueueQuestStateRefresh
 Events.PLAYER_ALIVE = UpdateTrackerAndQueueQuestStateRefresh
 Events.PLAYER_UNGHOST = UpdateTrackerAndQueueQuestStateRefresh
 Events.ZONE_CHANGED_NEW_AREA = function()
+    if QuestKing.ObserveInstanceBossEvent then
+        QuestKing:ObserveInstanceBossEvent("ZONE_CHANGED_NEW_AREA")
+    end
     UpdateTracker(true, "world")
 end
 
@@ -939,4 +1077,21 @@ end
 
 function QuestKing:GetQuestIDForWatchIndex(watchIndex)
     return GetQuestIDForWatchIndexCompat(watchIndex)
+end
+
+Events.AREA_POIS_UPDATED = function()
+    UpdateTracker(false, "world")
+end
+
+Events.UPDATE_UI_WIDGET = function(self, event, widget)
+    if QuestKing:IsTrackedAreaPOIWidget(widget) then
+        -- The activity reads its own widgets. Keep cached quest objectives.
+        UpdateTracker(false, "presentation")
+    end
+end
+
+Events.UPDATE_ALL_UI_WIDGETS = function()
+    if QuestKing.trackedAreaPOI then
+        UpdateTracker(false, "world")
+    end
 end

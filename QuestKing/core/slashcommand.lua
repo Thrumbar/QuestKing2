@@ -216,8 +216,8 @@ local function PrintHelp()
     Print("  alpha <0-1|clear> - set tracker alpha override")
     Print("  scale <value|clear> - set tracker scale override")
     Print("  refresh - force a tracker rebuild")
-    Print("  perf <on|off|reset|status> - control the Phase 7 profiler")
-    Print("  tracktrace <on|off|status> - diagnose quest watch and focus changes")
+    Print("  perf (or pref) <on|off|reset|status> - profile tracker updates")
+    Print("  tracktrace on [questID] / off / reset / status / full - trace quest watches and focus")
     Print("  reset - clear collapsed headers, quests, and achievements")
     Print("  resetall yes - reset all saved variables for this character and reload")
 end
@@ -284,7 +284,27 @@ Command.refresh = function()
     Print("Tracker refreshed.")
 end
 
-Command.tracktrace = function(action)
+local function GetDiagnosticClient()
+    local project = tostring(_G.WOW_PROJECT_ID or "?")
+    if type(_G.GetBuildInfo) == "function" then
+        local ok, version, build = pcall(_G.GetBuildInfo)
+        if ok and version and build then
+            return format("project=%s client=%s.%s", project, version, build)
+        end
+    end
+    return "project=" .. project
+end
+
+-- Use the same bounds for slash commands and the optional Diagnostics field.
+function QuestKing.IsValidTraceQuestID(id)
+    if type(id) ~= "string" or #id > 10 or not id:match("^%d+$") then
+        return false
+    end
+    local number = tonumber(id)
+    return number >= 1 and number <= 2147483647
+end
+
+Command.tracktrace = function(action, id)
     action = lower(tostring(action or "status"))
     if type(QuestKing.SetQuestTrackingTraceEnabled) ~= "function"
         or type(QuestKing.GetQuestTrackingTrace) ~= "function" then
@@ -293,26 +313,83 @@ Command.tracktrace = function(action)
     end
 
     if action == "on" then
-        QuestKing:SetQuestTrackingTraceEnabled(true)
-        Print("Tracking trace enabled. Track the quest, advance one objective, then use /qk tracktrace status.")
+        if id and not QuestKing.IsValidTraceQuestID(id) then
+            Print("Enter a positive quest ID, for example /qk tracktrace on 9349.")
+            return
+        end
+        QuestKing:SetQuestTrackingTraceEnabled(true, tonumber(id))
+        Print("Tracking trace enabled for %s. Use /qk tracktrace status after the next objective.",
+            id and ("quest " .. id) or "all quests")
         return
     elseif action == "off" then
         QuestKing:SetQuestTrackingTraceEnabled(false)
-        Print("Tracking trace disabled; captured entries retained.")
+        Print("Tracking trace stopped. Use /qk tracktrace status to review it.")
         return
-    elseif action ~= "status" then
-        Print("Usage: |cffaaffaa/qk tracktrace on|off|status")
+    elseif action == "reset" then
+        QuestKing:ResetQuestTrackingTrace()
+        Print("Trace history cleared. Recording state and quest filter retained.")
+        return
+    elseif action ~= "status" and action ~= "full" then
+        Print("Use /qk tracktrace on [questID], off, reset, status or full.")
         return
     end
 
-    Print("Tracking trace=%s project=%s legacyFocusAPI=%s modernFocusAPI=%s",
-        QuestKing.trackingTraceEnabled and "on" or "off", tostring(_G.WOW_PROJECT_ID),
+    local full = action == "full"
+    local limit
+    if not full then
+        limit = 12
+    end
+    local lines, summary = QuestKing:GetQuestTrackingTrace(limit, full)
+    Print("Tracking trace=%s %s filter=%s legacyFocusAPI=%s modernFocusAPI=%s",
+        QuestKing.trackingTraceEnabled and "on" or "off", GetDiagnosticClient(), summary.pinnedID or "all",
         type(_G.SetSuperTrackedQuestID) == "function" and "yes" or "no",
         _G.C_SuperTrack and type(_G.C_SuperTrack.SetSuperTrackedQuestID) == "function" and "yes" or "no")
-    local lines = QuestKing:GetQuestTrackingTrace()
+    Print("shown=%d retained=%d overwritten=%d filtered=%d captureErrors=%d",
+        #lines, summary.retained, summary.total - summary.retained, summary.skipped, summary.errors)
+    Print("focusEvent=%s installedHooks=%d failedHooks=%d",
+        summary.focusEvent or "n/a", summary.hooks, summary.failedHooks)
+    if summary.evicted > 0 then
+        Print("Old quest baselines evicted=%d. Use /qk tracktrace on [questID] to isolate one quest.",
+            summary.evicted)
+    end
+    Print("watch yes->no in log=%d remove calls=%d unknown watch samples=%d focus changes=%d",
+        summary.watchDrops, summary.removeCalls, summary.unknownWatches, summary.focusChanges)
+    if summary.lastDropQuest then
+        Print("Last watch transition quest=%d time=%s remove call seen=%s. Check for manual untracking.",
+            summary.lastDropQuest, summary.lastDropTime and format("%.2f", summary.lastDropTime) or "?",
+            summary.lastDropRemove and "yes" or "no")
+    end
+    if summary.lastFocusFrom then
+        Print("Last focus change %d -> %d", summary.lastFocusFrom, summary.lastFocus)
+    end
     for index = 1, #lines do
         Print("%s", lines[index])
     end
+    if summary.live then
+        Print("%s", summary.live)
+    end
+    if not full and summary.retained > 0 then
+        Print("Use /qk tracktrace full for retained entries and caller details.")
+    end
+end
+
+local function PrintProfileCounts(label, counts)
+    local names = {}
+    for name in pairs(counts) do
+        names[#names + 1] = name
+    end
+    table.sort(names)
+    for index = 1, #names do
+        local name = names[index]
+        names[index] = format("%s=%d", name, counts[name])
+    end
+    for first = 1, #names, 5 do
+        Print("%s %s", label, table.concat(names, " ", first, math.min(first + 4, #names)))
+    end
+end
+
+local function ProfileRatio(count, total)
+    return total and total > 0 and format("%.3f", count / total) or "n/a"
 end
 
 Command.perf = function(action)
@@ -324,7 +401,7 @@ Command.perf = function(action)
     if action == "on" then
         if type(QuestKing.SetPerformanceProfilingEnabled) == "function" then
             QuestKing:SetPerformanceProfilingEnabled(true)
-            Print("Performance profiling enabled; counters reset.")
+            Print("Performance profiling enabled. Counters reset.")
         else
             Print("Performance profiling is not available.")
         end
@@ -352,7 +429,7 @@ Command.perf = function(action)
     end
 
     if action ~= "status" then
-        Print("Usage: |cffaaffaa/qk perf on|off|reset|status|r")
+        Print("Use /qk perf on, off, reset, status or r.")
         return
     end
 
@@ -364,87 +441,70 @@ Command.perf = function(action)
         return
     end
 
-    local refreshCount = tonumber(profile.trackerRefreshCount) or 0
-    local questEventCount = tonumber(profile.questEventCount) or 0
-    local combatQuestEventCount = tonumber(profile.combatQuestEventCount) or 0
-    local averageMilliseconds = refreshCount > 0
-        and ((tonumber(profile.totalRefreshMilliseconds) or 0) / refreshCount)
-        or 0
-    local questRefreshRatio = questEventCount > 0
-        and ((tonumber(profile.questEventRefreshCount) or 0) / questEventCount)
-        or 0
-    local combatRefreshRatio = combatQuestEventCount > 0
-        and ((tonumber(profile.combatQuestRefreshCount) or 0) / combatQuestEventCount)
-        or 0
-
-    Print("Profiler=%s", profile.enabled and "on" or "off")
-    local durationSeconds = tonumber(profile.durationSeconds) or 0
-    Print(
-        "duration=%.2f sec refresh/sec=%.3f",
-        durationSeconds,
-        durationSeconds > 0 and (refreshCount / durationSeconds) or 0
-    )
-    Print(
-        "requests=%d coalesced=%d refreshes=%d full=%d cached=%d autocomplete=%d",
-        tonumber(profile.refreshRequestCount) or 0,
-        tonumber(profile.coalescedRequestCount) or 0,
-        refreshCount,
-        tonumber(profile.fullRebuildCount) or 0,
-        tonumber(profile.cachedPopulationRefreshCount) or 0,
-        tonumber(profile.autoCompleteRequestCount) or 0
-    )
-    Print(
-        "scans quest=%d objectives=%d achievements=%d/%d bags=%d autocomplete=%d",
-        tonumber(profile.questLogScanCount) or 0,
-        tonumber(profile.objectiveScanCount) or 0,
-        tonumber(profile.achievementListScanCount) or 0,
-        tonumber(profile.achievementCriteriaScanCount) or 0,
-        tonumber(profile.bagScanCount) or 0,
-        tonumber(profile.autoCompleteScanCount) or 0
-    )
-    Print(
-        "objective reads indexed=%d modern=%d",
-        tonumber(profile.objectiveIndexedReadCount) or 0,
-        tonumber(profile.objectiveModernReadCount) or 0
-    )
-    Print(
-        "headers expand=%d restore=%d",
-        tonumber(profile.questHeaderExpandCount) or 0,
-        tonumber(profile.questHeaderRestoreCount) or 0
-    )
-    Print(
-        "layout=%d anchors=%d metrics=%d rows +%d/-%d",
-        tonumber(profile.layoutPassCount) or 0,
-        tonumber(profile.layoutAnchorUpdateCount) or 0,
-        tonumber(profile.layoutMetricPassCount) or 0,
-        tonumber(profile.rowAcquireCount) or 0,
-        tonumber(profile.rowReleaseCount) or 0
-    )
-    Print(
-        "refresh ms avg=%.2f last=%.2f max=%.2f",
-        averageMilliseconds,
-        tonumber(profile.lastRefreshMilliseconds) or 0,
-        tonumber(profile.maxRefreshMilliseconds) or 0
-    )
-    Print(
-        "quest events=%d refresh/event=%.3f combat events=%d combat refresh/event=%.3f",
-        questEventCount,
-        questRefreshRatio,
-        combatQuestEventCount,
-        combatRefreshRatio
-    )
-
-    local questEvents = profile.questEvents or {}
-    local eventNames = {}
-    for eventName in pairs(questEvents) do
-        eventNames[#eventNames + 1] = eventName
+    local attempts = profile.trackerRefreshCount
+    local seconds = profile.durationSeconds
+    local unfinished = attempts - profile.completedRefreshCount - profile.abortedRefreshCount
+    local samples = profile.timedRefreshCount
+    Print("Profiler=%s %s clock=%s", profile.enabled and "on" or "off", GetDiagnosticClient(),
+        profile.clockName or "n/a")
+    Print("duration=%s refresh/sec=%s",
+        seconds and format("%.2f sec", seconds) or "n/a", ProfileRatio(attempts, seconds))
+    Print("requests=%d coalesced=%d refreshes=%d completed=%d carry-in=%d pending=%d",
+        profile.refreshRequestCount, profile.coalescedRequestCount, attempts, profile.completedRefreshCount,
+        profile.carryIn, profile.pending)
+    Print("aborted=%d retries queued=%d unfinished=%d caught errors=%d last error source=%s",
+        profile.abortedRefreshCount, profile.retryCount, unfinished, profile.failureCount, profile.lastFailure or "none")
+    if profile.actionMonitoring then
+        Print("QuestKing actions blocked=%d forbidden=%d", profile.blockedActions, profile.forbiddenActions)
+    elseif profile.actionMonitoring == false then
+        Print("Action coverage incomplete. Observed blocked=%d forbidden=%d",
+            profile.blockedActions, profile.forbiddenActions)
     end
-    table.sort(eventNames)
-    for _, eventName in ipairs(eventNames) do
-        Print("%s=%d", eventName, tonumber(questEvents[eventName]) or 0)
+    if profile.lastAction then
+        Print("Last report %s function=%s", profile.lastAction, profile.lastOperation)
     end
+    if samples > 0 then
+        Print("completed refresh ms avg=%.2f last=%.2f max=%.2f samples=%d invalid timings=%d",
+            profile.totalRefreshMilliseconds / samples, profile.lastRefreshMilliseconds,
+            profile.maxRefreshMilliseconds, samples, profile.invalidTimingCount)
+        Print("peak first request=%s first quest event=%s combat=%s",
+            profile.peakReason, profile.peakQuestEvent or "none", profile.peakInCombat and "yes" or "no")
+    else
+        Print("completed refresh ms=n/a samples=0 invalid timings=%d", profile.invalidTimingCount)
+    end
+    if profile.abortedRefreshCount > 0 then
+        Print("aborted refresh ms total=%s samples=%d",
+            profile.timedAbortCount > 0 and format("%.2f", profile.abortMilliseconds) or "n/a",
+            profile.timedAbortCount)
+    end
+    Print("quest builds full=%d cached=%d autocomplete requests=%d",
+        profile.fullRebuildCount, profile.cachedPopulationRefreshCount, profile.autoCompleteRequestCount)
+    Print("scans quest=%d objectives=%d bags=%d achievements list=%d criteria passes=%d",
+        profile.questLogScanCount, profile.objectiveScanCount, profile.bagScanCount,
+        profile.achievementListScanCount, profile.achievementCriteriaScanCount)
+    Print("log passes population=%d headers=%d validation=%d autocomplete=%d other=%d",
+        profile.questPopulationScanCount, profile.questHeaderScanCount, profile.questValidationScanCount,
+        profile.autoCompleteScanCount, profile.questLogScanCount - profile.questPopulationScanCount
+            - profile.questHeaderScanCount - profile.questValidationScanCount - profile.autoCompleteScanCount)
+    Print("objective reads indexed=%d modern=%d GetQuestObjectiveInfo calls=%d",
+        profile.objectiveIndexedReadCount, profile.objectiveModernReadCount, profile.objectiveInfoReadCount)
+    Print("headers expand=%d restore=%d layout=%d deferred=%d anchors=%d metrics=%d rows +%d/-%d",
+        profile.questHeaderExpandCount, profile.questHeaderRestoreCount, profile.layoutPassCount,
+        profile.deferredLayoutCount, profile.layoutAnchorUpdateCount, profile.layoutMetricPassCount,
+        profile.rowAcquireCount, profile.rowReleaseCount)
+    Print("quest events=%d batches=%d refresh/event=%s",
+        profile.questEventCount, profile.questEventRefreshCount,
+        ProfileRatio(profile.questEventRefreshCount, profile.questEventCount))
+    Print("combat quest events=%d batches from combat=%d refresh/event=%s. Ran in combat total=%d quest=%d",
+        profile.combatQuestEventCount, profile.combatQuestRefreshCount,
+        ProfileRatio(profile.combatQuestRefreshCount, profile.combatQuestEventCount),
+        profile.combatRunCount, profile.combatQuestRunCount)
+    PrintProfileCounts("Request reasons", profile.requestReasons)
+    PrintProfileCounts("Player recovery", profile.playerEvents)
+    PrintProfileCounts("Quest events", profile.questEvents)
 end
 
+Command.pref = Command.perf
 Command.profile = Command.perf
 Command.profiler = Command.perf
 
@@ -693,6 +753,10 @@ local function Dispatch(first, ...)
     local fn = Command[first]
     if fn then
         fn(...)
+        -- The buttons, chat commands (including aliases) and bindings all pass here.
+        if (fn == Command.perf or fn == Command.tracktrace) and QuestKing.RefreshDiagnosticControls then
+            QuestKing.RefreshDiagnosticControls()
+        end
         return
     end
 

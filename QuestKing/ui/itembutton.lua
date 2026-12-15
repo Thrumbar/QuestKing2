@@ -118,6 +118,10 @@ local function GetQuestLogSpecialItemCooldownCompat(questLogIndex, itemID)
         end
     end
 
+    if itemID and type(_G.GetItemCooldown) == "function" then
+        local ok, start, duration, enable = pcall(_G.GetItemCooldown, itemID)
+        if ok then return start, duration, enable end
+    end
     return 0, 0, 0
 end
 

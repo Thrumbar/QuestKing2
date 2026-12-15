@@ -66,6 +66,8 @@ opt.enableItemPopups = true
 --   false   = hide completed objectives as you progress
 --   true    = show completed objectives while the quest is incomplete
 --   "always"= even if the quest is complete, still show objectives
+opt.showQuestLevelInWatch = false
+opt.colorQuestTitlesByDifficulty = false
 opt.showCompletedObjectives = true
 
 -- Hide objectives that are superseded by newer steps (e.g., scenario score tiers, invasion scores)
@@ -108,6 +110,12 @@ opt.tooltipScale  = nil
 -- If false, QuestKing will not render scenario / delve / dungeon / raid
 -- objective blocks through the scenario tracker path.
 opt.enableScenarioTracker = true
+
+-- Independent of the scenario tracker and the completed quest objective filter.
+if _G.WOW_PROJECT_MISTS_CLASSIC and _G.WOW_PROJECT_ID == _G.WOW_PROJECT_MISTS_CLASSIC then
+    opt.showDungeonBosses = true
+    opt.showRaidBosses = true
+end
 
 -- Respect Blizzard's scenario-criteria visibility state when available.
 -- If true, QuestKing hides criteria rows when Blizzard reports they should

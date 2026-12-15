@@ -372,6 +372,23 @@ do
         return button
     end
 
+    function WatchButton:ClearChallengeBar()
+        local bar = self.challengeBar
+        if not bar then
+            return
+        end
+        bar:SetScript("OnUpdate", nil)
+        if bar.barPulserAnim then
+            bar.barPulserAnim.cycles = 0
+            bar.barPulserAnim:Stop()
+        end
+        bar.clock = nil
+        bar:Hide()
+        self.challengeBar = nil
+        self.challengeBarIcon = nil
+        self.challengeBarText = nil
+    end
+
     function WatchButton:Wipe()
         if IsInCombatLockdownSafe() and (
             self._combatLayoutRetained
@@ -403,12 +420,7 @@ do
         self.buttonPulser.animGroup:Stop()
         self.buttonPulser:Hide()
 
-        if self.challengeBar then
-            self.challengeBar:Hide()
-            self.challengeBar = nil
-            self.challengeBarIcon = nil
-            self.challengeBarText = nil
-        end
+        self:ClearChallengeBar()
 
         local lines = self.lines
         for i = 1, #lines do
@@ -1135,7 +1147,8 @@ do
             totalHeight = contentHeight
         else
             totalHeight = self.titleButton:GetHeight()
-            if self.currentLine > 0 then
+            -- A wave bar can be the only content below the title.
+            if self.currentLine > 0 or self.challengeBar then
                 totalHeight = totalHeight + TITLE_TO_FIRST_LINE_GAP + contentHeight
             end
         end

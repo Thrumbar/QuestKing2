@@ -1,0 +1,32 @@
+<Bindings>
+    <Binding name="QUESTKING_OPTIONS" category="BINDING_HEADER_QUESTKING">
+        QuestKing.RunKeyBinding("options")
+    </Binding>
+    <Binding name="QUESTKING_DIAGNOSTICS" category="BINDING_HEADER_QUESTKING">
+        QuestKing.RunKeyBinding("diagnostics")
+    </Binding>
+    <Binding name="QUESTKING_COLLAPSE" category="BINDING_HEADER_QUESTKING">
+        QuestKing.RunKeyBinding("collapse")
+    </Binding>
+    <Binding name="QUESTKING_MODE" category="BINDING_HEADER_QUESTKING">
+        QuestKing.RunKeyBinding("mode")
+    </Binding>
+    <Binding name="QUESTKING_REFRESH" category="BINDING_HEADER_QUESTKING">
+        QuestKing.RunKeyBinding("refresh")
+    </Binding>
+    <Binding name="QUESTKING_TRACKTRACE" category="BINDING_HEADER_QUESTKING">
+        QuestKing.RunKeyBinding("tracktrace")
+    </Binding>
+    <Binding name="QUESTKING_TRACKTRACE_STATUS" category="BINDING_HEADER_QUESTKING">
+        QuestKing.RunKeyBinding("tracktrace_status")
+    </Binding>
+    <Binding name="QUESTKING_TRACKTRACE_FULL" category="BINDING_HEADER_QUESTKING">
+        QuestKing.RunKeyBinding("tracktrace_full")
+    </Binding>
+    <Binding name="QUESTKING_PERF" category="BINDING_HEADER_QUESTKING">
+        QuestKing.RunKeyBinding("perf")
+    </Binding>
+    <Binding name="QUESTKING_PERF_STATUS" category="BINDING_HEADER_QUESTKING">
+        QuestKing.RunKeyBinding("perf_status")
+    </Binding>
+</Bindings>

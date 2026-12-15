@@ -16,7 +16,6 @@ local min = math.min
 local type = type
 local tostring = tostring
 local tonumber = tonumber
-local unpack = unpack or table.unpack
 
 local GetTime = GetTime
 local C_ChallengeMode = C_ChallengeMode
@@ -209,6 +208,11 @@ local function ResetChallengeBarVisuals(challengeBar)
 
     challengeBar.mode = nil
     challengeBar.timerID = nil
+    challengeBar.clock = nil
+    challengeBar.wave = nil
+    challengeBar.total = nil
+    challengeBar.difficulty = nil
+    challengeBar.displayedSeconds = nil
     challengeBar.mapID = nil
     challengeBar.timeLimit = nil
     challengeBar.duration = nil
@@ -719,6 +723,152 @@ local function SetLegacyChallengeTimer(button, timerID, elapsedTime, mapID, meda
     end
 end
 
+-- The start event can identify a live wave before GetWorldElapsedTimers lists it.
+-- Only the server's elapsed time establishes the start of a wave.
+local waveClock
+local pendingTimerID
+local stoppedTimerID
+local retryDelays = {0.15, 0.4, 1}
+local retryIndex = 0
+local retryToken
+
+local function ResetTimerRetries()
+    retryToken = nil
+    retryIndex = 0
+end
+
+-- Retry only while the clock and scenario data are arriving separately.
+-- Cancel pending work on success, a matching stop, completion or zone change.
+local function RetryWorldTimer()
+    local delay = retryDelays[retryIndex + 1]
+    if not delay or retryToken or not (C_Timer and C_Timer.After) then
+        return
+    end
+    retryIndex = retryIndex + 1
+    local token = {}
+    retryToken = token
+    C_Timer.After(delay, function()
+        if retryToken == token then
+            retryToken = nil
+            QuestKing:QueueTrackerUpdate(false, false, "timer")
+        end
+    end)
+end
+
+function QuestKing:CheckPendingProvingWave()
+    if waveClock or pendingTimerID or stoppedTimerID
+        or not (C_Scenario and C_Scenario.GetProvingGroundsInfo) then
+        return
+    end
+    local ok, _, _, _, duration = SafeCall(C_Scenario.GetProvingGroundsInfo)
+    if ok and self.IsSafeNumber(duration) and duration > 0 then
+        RetryWorldTimer()
+    end
+end
+
+local function ReadWorldTimer(timerID)
+    local ok, _, elapsed, kind = SafeCall(GetWorldElapsedTime, timerID)
+    if ok and QuestKing.IsSafeNumber(kind) then
+        if QuestKing.IsSafeNumber(elapsed) and elapsed >= 0 then
+            return kind, elapsed
+        end
+        return kind
+    end
+end
+
+function QuestKing:ObserveWorldTimer(event, timerID)
+    if event == "PLAYER_ENTERING_WORLD" or event == "SCENARIO_COMPLETED" then
+        if event == "PLAYER_ENTERING_WORLD" then
+            stoppedTimerID = nil
+        elseif waveClock or pendingTimerID then
+            stoppedTimerID = waveClock and waveClock.id or pendingTimerID
+        end
+        pendingTimerID = nil
+        waveClock = nil
+        activeProvingGroundBar = nil
+        ResetTimerRetries()
+        return
+    end
+    if not self.IsSafeNumber(timerID) or not (C_Scenario and C_Scenario.GetProvingGroundsInfo) then
+        return
+    end
+    if event == "WORLD_STATE_TIMER_STOP" then
+        if timerID == pendingTimerID or (waveClock and timerID == waveClock.id) then
+            stoppedTimerID = timerID
+            if timerID == pendingTimerID then
+                pendingTimerID = nil
+            end
+            if waveClock and timerID == waveClock.id then
+                waveClock = nil
+                activeProvingGroundBar = nil
+            end
+            ResetTimerRetries()
+        end
+        return
+    end
+
+    if stoppedTimerID == timerID then
+        stoppedTimerID = nil
+    end
+    local kind, elapsed = ReadWorldTimer(timerID)
+    if kind == WORLD_ELAPSED_TIMER_TYPE_PROVING_GROUND then
+        waveClock = {id = timerID, startTime = elapsed and GetTime() - elapsed}
+        pendingTimerID = nil
+        ResetTimerRetries()
+    elseif kind == nil or kind == WORLD_ELAPSED_TIMER_TYPE_NONE then
+        pendingTimerID = timerID
+        ResetTimerRetries()
+    end
+end
+
+local function ReadProvingWave(timerID, elapsed)
+    if not (C_Scenario and C_Scenario.GetProvingGroundsInfo) then
+        return
+    end
+    local clock = waveClock
+    local ok, difficulty, wave, total, duration = SafeCall(C_Scenario.GetProvingGroundsInfo)
+    if not ok or not QuestKing.IsSafeNumber(duration) then
+        RetryWorldTimer()
+        -- Keep a confirmed wave running through a transient API failure.
+        if clock and clock.id == timerID and clock.startTime and clock.duration
+            and GetTime() - clock.startTime < clock.duration then
+            return clock
+        end
+        return
+    end
+    if duration <= 0 then
+        RetryWorldTimer()
+        return
+    end
+    if not clock or clock.id ~= timerID then
+        clock = {id = timerID}
+    end
+    wave = QuestKing.SafeNumber(wave, 0)
+    if clock.wave and clock.wave ~= wave then
+        clock.startTime = nil
+    end
+    local now = GetTime()
+    if elapsed then
+        local sample = now - elapsed
+        -- World timers can report whole seconds on successive tracker refreshes.
+        if not clock.startTime or math.abs(sample - clock.startTime) >= 1 then
+            clock.startTime = sample
+        end
+    end
+    if not clock.startTime or now - clock.startTime >= duration then
+        RetryWorldTimer()
+        return
+    end
+    clock.wave = wave
+    clock.total = QuestKing.SafeNumber(total, 0)
+    clock.difficulty = QuestKing.SafeNumber(difficulty, 0)
+    clock.duration = duration
+    waveClock = clock
+    pendingTimerID = nil
+    ResetTimerRetries()
+    return clock
+end
+
 local function OnUpdateProvingGroundsTimer(self, elapsed)
     self.nextUpdate = (self.nextUpdate or 0) - elapsed
     if self.nextUpdate > 0 then
@@ -731,20 +881,41 @@ local function OnUpdateProvingGroundsTimer(self, elapsed)
     local timeLeft = max(0, duration - elapsedTime)
 
     self:SetValue(timeLeft)
-    self.text:SetText(GetTimeStringFromSecondsShort(ceil(timeLeft)))
-    UpdateFinalCountdownEffects(self, timeLeft)
+    local seconds = ceil(timeLeft)
+    if self.displayedSeconds ~= seconds then
+        self.displayedSeconds = seconds
+        self.text:SetText(GetTimeStringFromSecondsShort(seconds))
+        UpdateFinalCountdownEffects(self, timeLeft)
+    end
+    if timeLeft == 0 then
+        self:SetScript("OnUpdate", nil)
+    end
 end
 
-local function SetProvingGroundsTimer(button, timerID, elapsedTime, diffID, currWave, maxWave, duration)
+function QuestKing:SetProvingGroundsTimer(button, clock)
+    local diffID, currWave, maxWave = clock.difficulty, clock.wave, clock.total
+    local duration = clock.duration
+    local challengeBar = button.challengeBar
+    if challengeBar and challengeBar.mode == "proving_grounds"
+        and challengeBar.clock == clock and challengeBar.wave == currWave
+        and challengeBar.duration == duration and challengeBar.difficulty == diffID
+        and challengeBar.total == maxWave and challengeBar.startTime == clock.startTime then
+        activeProvingGroundBar = challengeBar
+        return
+    end
+
     SetChallengeTitleState(button)
-
-    local challengeBar = button:AddChallengeBar()
+    challengeBar = button:AddChallengeBar()
     local challengeBarIcon = challengeBar.icon
-
     challengeBar.mode = "proving_grounds"
-    challengeBar.timerID = timerID
+    challengeBar.clock = clock
+    challengeBar.timerID = clock.id
+    challengeBar.wave = currWave
+    challengeBar.total = maxWave
+    challengeBar.difficulty = diffID
     challengeBar.duration = duration
-    challengeBar.startTime = GetTime() - (elapsedTime or 0)
+    challengeBar.startTime = clock.startTime
+    challengeBar.displayedSeconds = nil
     challengeBar.nextUpdate = 0
     challengeBar.bonusHeight = 28
     challengeBar.extraText:Show()
@@ -770,6 +941,7 @@ local function SetProvingGroundsTimer(button, timerID, elapsedTime, diffID, curr
         challengeBar.score:Hide()
     else
         challengeBar.extraText:SetFormattedText("Wave %s", currWave or 0)
+        challengeBar.score:SetText(clock.score or "0")
         challengeBar.score:Show()
     end
 
@@ -781,6 +953,12 @@ local function SetProvingGroundsTimer(button, timerID, elapsedTime, diffID, curr
 end
 
 function QuestKing:ProvingGroundsScoreUpdate(score)
+    if self.IsSecretValue(score) then
+        return
+    end
+    if waveClock then
+        waveClock.score = score
+    end
     if activeProvingGroundBar
         and activeProvingGroundBar.mode == "proving_grounds"
         and activeProvingGroundBar:IsShown() then
@@ -797,15 +975,9 @@ function QuestKing:ChallengeModeDeathCountUpdated()
 end
 
 local function ResolveTimerDetails(timerID)
-    local okTimer, _, elapsedTime, timerType = SafeCall(GetWorldElapsedTime, timerID)
-    if not okTimer then
-        return nil
-    end
-
-    elapsedTime = SafeNumber(elapsedTime, 0) or 0
-    timerType = SafeNumber(timerType, WORLD_ELAPSED_TIMER_TYPE_NONE) or WORLD_ELAPSED_TIMER_TYPE_NONE
-
+    local timerType, elapsedTime = ReadWorldTimer(timerID)
     if timerType == WORLD_ELAPSED_TIMER_TYPE_CHALLENGE_MODE then
+        elapsedTime = elapsedTime or 0
         local mapID, _, timeLimit = GetActiveChallengeMapInfo()
         local hasModernKeystoneAPI = C_ChallengeMode
             and type(C_ChallengeMode.GetActiveKeystoneInfo) == "function"
@@ -833,63 +1005,25 @@ local function ResolveTimerDetails(timerID)
             end
         end
     elseif timerType == WORLD_ELAPSED_TIMER_TYPE_PROVING_GROUND then
-        if C_Scenario and type(C_Scenario.GetProvingGroundsInfo) == "function" then
-            local okPG, diffID, currWave, maxWave, duration = SafeCall(C_Scenario.GetProvingGroundsInfo)
-            if okPG then
-                diffID = SafeNumber(diffID, 0) or 0
-                currWave = SafeNumber(currWave, 0) or 0
-                maxWave = SafeNumber(maxWave, 0) or 0
-                duration = SafeNumber(duration, 0) or 0
-
-                if duration > 0 then
-                    return "proving_grounds", nil, elapsedTime, diffID, currWave, maxWave, duration
-                end
-            end
-        end
+        return "proving_grounds", ReadProvingWave(timerID, elapsedTime)
     end
-
-    return nil
 end
 
-local function ParseChallengeTimers(...)
+local function ParseChallengeTimers(skipID, ...)
     for index = 1, select("#", ...) do
         local timerID = select(index, ...)
-        timerID = SafeNumber(timerID, nil)
-
-        if timerID then
-            local mode, arg1, arg2, arg3, arg4, arg5, arg6 = ResolveTimerDetails(timerID)
-
-            if mode == "modern_challenge" then
-                local mapID = arg1
-                local elapsedTime = arg2
-                local timeLimit = arg3
+        if QuestKing.IsSafeNumber(timerID) and timerID ~= stoppedTimerID and timerID ~= skipID then
+            local mode, data, elapsed, limit = ResolveTimerDetails(timerID)
+            if mode == "proving_grounds" and data then
+                return data
+            elseif mode == "modern_challenge" or mode == "legacy_challenge" then
+                local mapID = data
                 local button = WatchButton:GetKeyed("challengetimer", mapID or timerID)
-                SetModernChallengeTimer(button, timerID, elapsedTime, mapID, timeLimit)
-                return
-            elseif mode == "legacy_challenge" then
-                local mapID = arg1
-                local elapsedTime = arg2
-                local medalTimes = arg3
-                local button = WatchButton:GetKeyed("challengetimer", mapID or timerID)
-                SetLegacyChallengeTimer(button, timerID, elapsedTime, mapID, medalTimes)
-                return
-            elseif mode == "proving_grounds" then
-                local elapsedTime = arg2
-                local diffID = arg3
-                local currWave = arg4
-                local maxWave = arg5
-                local duration = arg6
-                local key = "provinggrounds"
-
-                if type(GetInstanceInfo) == "function" then
-                    local okInstance, _, _, _, _, _, _, _, mapID = SafeCall(GetInstanceInfo)
-                    if okInstance and mapID then
-                        key = mapID
-                    end
+                if mode == "modern_challenge" then
+                    SetModernChallengeTimer(button, timerID, elapsed, mapID, limit)
+                else
+                    SetLegacyChallengeTimer(button, timerID, elapsed, mapID, limit)
                 end
-
-                local button = WatchButton:GetKeyed("provinggrounds", key)
-                SetProvingGroundsTimer(button, timerID, elapsedTime, diffID, currWave, maxWave, duration)
                 return
             end
         end
@@ -897,14 +1031,43 @@ local function ParseChallengeTimers(...)
 end
 
 function QuestKing:UpdateTrackerChallengeTimers()
-    if type(GetWorldElapsedTimers) ~= "function" or type(GetWorldElapsedTime) ~= "function" then
+    if type(GetWorldElapsedTime) ~= "function" then
         return
     end
 
-    local timers = { GetWorldElapsedTimers() }
-    if timers[1] == nil then
-        return
+    local kind, elapsed
+    if pendingTimerID then
+        kind, elapsed = ReadWorldTimer(pendingTimerID)
+        if kind == WORLD_ELAPSED_TIMER_TYPE_PROVING_GROUND then
+            waveClock = {id = pendingTimerID, startTime = elapsed and GetTime() - elapsed}
+            pendingTimerID = nil
+        elseif (not kind or kind == WORLD_ELAPSED_TIMER_TYPE_NONE) and retryIndex < #retryDelays then
+            RetryWorldTimer()
+        else
+            pendingTimerID = nil
+        end
     end
 
-    ParseChallengeTimers(unpack(timers))
+    local checkedID
+    if waveClock then
+        if kind ~= WORLD_ELAPSED_TIMER_TYPE_PROVING_GROUND then
+            kind, elapsed = ReadWorldTimer(waveClock.id)
+        end
+        if kind == WORLD_ELAPSED_TIMER_TYPE_PROVING_GROUND
+            or not kind or kind == WORLD_ELAPSED_TIMER_TYPE_NONE then
+            checkedID = waveClock.id
+            local sample = kind == WORLD_ELAPSED_TIMER_TYPE_PROVING_GROUND and elapsed or nil
+            local clock = ReadProvingWave(checkedID, sample)
+            if clock then
+                return clock
+            end
+        else
+            waveClock = nil
+        end
+    end
+
+    -- Reconstruct an active wave after a reload even without a start event.
+    if type(GetWorldElapsedTimers) == "function" then
+        return ParseChallengeTimers(checkedID, GetWorldElapsedTimers())
+    end
 end

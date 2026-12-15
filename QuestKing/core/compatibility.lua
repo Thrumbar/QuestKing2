@@ -159,6 +159,11 @@ function Compat.IsClassicFamily()
     return GetProjectFlags().isClassicFamily
 end
 
+function Compat.UsesQuestPopupDetails()
+    return GetProjectFlags().isMainline
+        or (_G.WOW_PROJECT_CAMELOT ~= nil and WOW_PROJECT_ID == _G.WOW_PROJECT_CAMELOT)
+end
+
 local function OpenQuestPopupDetails(questID)
     local questUtil = _G.QuestUtil
     if questUtil and type(questUtil.OpenQuestDetails) == "function" then
@@ -237,16 +242,14 @@ function Compat.OpenQuestDetails(questID, questLogIndex)
         return false
     end
 
-    local flags = GetProjectFlags()
-
-    -- Retail / Midnight safety rule:
+    -- Retail / Midnight / Forever safety rule:
     -- Do not call QuestMapFrame_OpenToQuestDetails from QuestKing-owned clicks.
     -- That path calls WorldMapFrame:SetMapID(), refreshes Blizzard map pins, and
     -- causes MapCanvasPinMixin:CheckMouseButtonPassthrough() to call the protected
     -- SetPassThroughButtons() while the stack is addon-tainted. Use Blizzard's
     -- popup detail frame instead; it preserves quest detail access without forcing
     -- map-pin acquisition from an insecure click path.
-    if flags.isMainline then
+    if Compat.UsesQuestPopupDetails() then
         if OpenQuestPopupDetails(safeQuestID) then
             return true
         end

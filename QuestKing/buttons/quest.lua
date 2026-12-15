@@ -36,7 +36,6 @@ local QUEST_TAG_CAPSTONE_WORLD_QUEST = 286
 local LINE_LEFT_PADDING = 16
 local LINE_RIGHT_PADDING = 8
 local OBJECTIVE_LINE_LEFT_PADDING = 18
-local LEVEL_GAP_X = 6
 local COMPLETED_ALPHA = 0.65
 
 local QUEST_KIND = {
@@ -672,7 +671,7 @@ local function OpenQuestFromWatch(questID, questLogIndex)
     -- can leave Area POI pins tainted, so use the isolated popup-details path
     -- selected by the compatibility layer instead. Classic-family clients
     -- retain their legacy quest-map behavior.
-    if IS_MAINLINE then
+    if Compat.UsesQuestPopupDetails() then
         return OpenQuestDetailsFromWatch(questID)
     end
 
@@ -692,7 +691,7 @@ OpenQuestDetailsFromWatch = function(questID)
 
     local questLogIndex = GetQuestLogIndexByIDCompat(questID)
 
-    if IS_MAINLINE and type(Compat.OpenQuestDetails) == "function" then
+    if Compat.UsesQuestPopupDetails() and type(Compat.OpenQuestDetails) == "function" then
         return Compat.OpenQuestDetails(questID, questLogIndex) and true or false
     end
 
@@ -736,7 +735,7 @@ local function IsInCombatLockdownCompat()
 end
 
 local function CanOpenQuestMapFromWatch(questID)
-    if IS_MAINLINE
+    if Compat.UsesQuestPopupDetails()
         or type(questID) ~= "number"
         or questID <= 0
         or IsInCombatLockdownCompat() then
@@ -752,7 +751,7 @@ local function CanOpenQuestMapFromWatch(questID)
 end
 
 OpenQuestMapFromWatch = function(questID)
-    if IS_MAINLINE then
+    if Compat.UsesQuestPopupDetails() then
         return false
     end
 
@@ -786,12 +785,12 @@ local function GetDifficultyLevel(info)
 
     if C_QuestLog and C_QuestLog.GetQuestDifficultyLevel and type(info.questID) == "number" then
         local ok, level = SafeCall(C_QuestLog.GetQuestDifficultyLevel, info.questID)
-        if ok and IsSafeNumber(level) then
+        if ok and IsSafeNumber(level) and level > 0 then
             return level
         end
     end
 
-    if IsSafeNumber(info.level) then
+    if IsSafeNumber(info.level) and info.level > 0 then
         return info.level
     end
 
@@ -799,14 +798,15 @@ local function GetDifficultyLevel(info)
 end
 
 local function GetDifficultyColor(level)
-    if level and _G.GetQuestDifficultyColor then
+    if IsSafeNumber(level) and level > 0 and _G.GetQuestDifficultyColor then
         local ok, color = SafeCall(_G.GetQuestDifficultyColor, level)
-        if ok and type(color) == "table" then
+        if ok and type(color) == "table"
+            and IsSafeNumber(color.r) and IsSafeNumber(color.g) and IsSafeNumber(color.b) then
             return color
         end
     end
 
-    return { r = 1, g = 0.82, b = 0 }
+    return TITLE_COLOR
 end
 
 local function GetQuestTagInfoCompat(questID)
@@ -864,6 +864,10 @@ local function GetQuestObjectives(questID, questLogIndex)
         return out
     end
 
+    if QuestKing.Performance and QuestKing.Performance.enabled then
+        QuestKing:RecordPerformanceMetric("objectiveScanCount", 1)
+    end
+
     -- MoP's native tracker reads accepted quests directly from the live log.
     -- A successful empty indexed result also completes this read.
     if IS_MISTS_CLASSIC and type(Compat.GetIndexedQuestObjectives) == "function" then
@@ -917,9 +921,15 @@ local function GetQuestObjectives(questID, questLogIndex)
             end
         end
     elseif _G.GetQuestObjectiveInfo and _G.GetNumQuestLeaderBoards then
+        if QuestKing.Performance and QuestKing.Performance.enabled then
+            QuestKing:RecordPerformanceMetric("objectiveIndexedReadCount", 1)
+        end
         local okNum, numObjectives = SafeCall(_G.GetNumQuestLeaderBoards, questLogIndex or 0)
         if okNum then
             for i = 1, SafeNumber(numObjectives, 0) or 0 do
+                if QuestKing.Performance and QuestKing.Performance.enabled then
+                    QuestKing:RecordPerformanceMetric("objectiveInfoReadCount", 1)
+                end
                 local okObj, text, objectiveType, finished = SafeCall(_G.GetQuestObjectiveInfo, questID, i, false)
                 if okObj then
                     out[#out + 1] = {
@@ -972,7 +982,16 @@ local function GetQuestProgressPercent(questID)
     return nil
 end
 
-local function GetQuestLogSpecialItemInfoCompat(questLogIndex, questID)
+-- Verified Classic quest-use items that may be omitted by the native log.
+local GetQuestLogSpecialItemInfoCompat
+do
+local CLASSIC_QUEST_USE_ITEMS = {
+    [28] = 15877, -- Trial of the Lake (Horde)
+    [29] = 15877, -- Trial of the Lake (Alliance)
+    [5321] = 13536, -- The Sleeper Has Awakened
+}
+
+GetQuestLogSpecialItemInfoCompat = function(questLogIndex, questID)
     if type(questLogIndex) == "number" and questLogIndex > 0 and _G.GetQuestLogSpecialItemInfo then
         local ok, link, texture, charges, showWhenComplete = SafeCall(_G.GetQuestLogSpecialItemInfo, questLogIndex)
         if ok and link and texture then
@@ -980,27 +999,76 @@ local function GetQuestLogSpecialItemInfoCompat(questLogIndex, questID)
         end
     end
 
-    -- Era does not always associate the carried horn with the escort's log entry.
-    if questID == 5321 and WOW_PROJECT_CLASSIC and WOW_PROJECT_ID == WOW_PROJECT_CLASSIC then
-        local hornID = 13536
+    local itemID = CLASSIC_QUEST_USE_ITEMS[questID]
+    if itemID and WOW_PROJECT_CLASSIC and WOW_PROJECT_ID == WOW_PROJECT_CLASSIC then
         local getCount = C_Item and C_Item.GetItemCount or GetItemCount
-        local ok, count = SafeCall(getCount, hornID, false)
+        local ok, count = SafeCall(getCount, itemID, false)
         if ok and IsSafeNumber(count) and count > 0 then
             local getInfo = C_Item and C_Item.GetItemInfo or GetItemInfo
-            local _, _, link, _, _, _, _, _, _, _, icon = SafeCall(getInfo, hornID)
+            local _, _, link, _, _, _, _, _, _, _, icon = SafeCall(getInfo, itemID)
             if not icon then
                 local getIcon = C_Item and C_Item.GetItemIconByID or GetItemIcon
-                _, icon = SafeCall(getIcon, hornID)
+                _, icon = SafeCall(getIcon, itemID)
             end
             if icon then
-                return link or "item:13536", icon, nil, false, true
+                return link or ("item:" .. itemID), icon, nil, true, true
             end
         end
     end
 end
+end
+
+-- Remember items explicitly associated with a quest by Blizzard or the verified Era fallback.
+local function GetRememberedQuestItems()
+    local db = _G.QuestKingDBPerChar
+    if type(db) ~= "table" then return nil end
+    if type(db.questUseItems) ~= "table" then db.questUseItems = {} end
+    return db.questUseItems
+end
+
+function QuestKing:ForgetQuestUseItem(questID)
+    local items = GetRememberedQuestItems()
+    if items and IsSafeNumber(questID) then items[questID] = nil end
+end
+
+local function GetOwnedQuestItemCount(itemID)
+    local countAPI = C_Item and C_Item.GetItemCount or _G.GetItemCount
+    if type(countAPI) ~= "function" then return 0 end
+    -- Exclude bank inventory; include carried items. Equipped items are
+    -- explicitly checked in case the client excludes them from item count.
+    local ok, count = SafeCall(countAPI, itemID, false)
+    if ok and IsSafeNumber(count) and count > 0 then return count end
+    if type(_G.GetInventoryItemID) == "function" then
+        for slot = 1, 19 do
+            local success, equipped = SafeCall(_G.GetInventoryItemID, "player", slot)
+            if success and IsSafeNumber(equipped) and equipped == itemID then return 1 end
+        end
+    end
+    return 0
+end
 
 local function UpdateQuestItemDisplayData(data, questLogIndex)
     local link, texture, charges, showWhenComplete, fromBags = GetQuestLogSpecialItemInfoCompat(questLogIndex, data.questID)
+    local items = GetRememberedQuestItems()
+    local questID = data.questID
+    if items and IsSafeNumber(questID) and questLogIndex then
+        local knownLink = SafeString(link, nil)
+        local itemID = knownLink and tonumber_raw(match(knownLink, "item:(%d+)"))
+        if itemID and not IsSecretValue(texture)
+            and (type(texture) == "number" or type(texture) == "string") then
+            items[questID] = { id = itemID, link = knownLink, texture = texture }
+        end
+        local entry = items[questID]
+        if type(entry) == "table" and IsSafeNumber(entry.id)
+            and GetOwnedQuestItemCount(entry.id) > 0 then
+            if not knownLink then
+                link, texture, charges, fromBags = entry.link, entry.texture, 0, true
+            end
+            showWhenComplete = true
+        elseif fromBags then
+            link, texture, charges, fromBags = nil, nil, nil, nil
+        end
+    end
     local changed = data.itemLink ~= link
         or data.itemTexture ~= texture
         or data.itemCharges ~= charges
@@ -1496,7 +1564,7 @@ local function OpenAvailableCampaignStep(row)
     -- refresh path as QuestMapFrame_OpenToQuestDetails. QuestOffer
     -- supertracking above remains available whenever Blizzard supplies a
     -- quest ID. Classic-family clients retain the legacy map fallback.
-    if IS_MAINLINE then
+    if Compat.UsesQuestPopupDetails() then
         return false
     end
 
@@ -2454,6 +2522,9 @@ end
 
 local function GetQuestTrackingState(questID)
     local backend = GetQuestTrackingBackend()
+    if IsWorldQuest(questID) then
+        backend = QUEST_TRACKING_BACKEND_WATCH
+    end
 
     if backend == QUEST_TRACKING_BACKEND_SUPERTRACK then
         return GetSuperTrackedQuestIDCompat() == questID, backend
@@ -2551,7 +2622,7 @@ local function PopulateQuestContextActions(questID, addButton)
         OpenQuestDetailsFromWatch(questID)
     end, false)
 
-    if not IS_MAINLINE then
+    if not Compat.UsesQuestPopupDetails() then
         addButton(OBJECTIVES_SHOW_QUEST_MAP or "Open Quest Map", function()
             OpenQuestMapFromWatch(questID)
         end, not CanOpenQuestMapFromWatch(questID))
@@ -2747,11 +2818,14 @@ function mouseHandlerQuest:TitleButtonOnEnter()
     end
 
     if not titleText or titleText == "" then
-        titleText = button.title and button.title:GetText() or UNKNOWN
+        titleText = button.questTitle or UNKNOWN
     end
 
     tooltip:SetText(titleText, 1, 0.82, 0)
 
+    if IsSafeNumber(button.questLevel) and button.questLevel > 0 then
+        AddTooltipLine(tooltip, "Quest Level: " .. tostring(button.questLevel), 1, 1, 1)
+    end
     AddQuestTypeLine(tooltip, button.questKind)
 
     local tagBracket = QuestKing:GetQuestTagBracket(questID)
@@ -2770,7 +2844,7 @@ function mouseHandlerQuest:TitleButtonOnEnter()
 
     if CanCompleteQuestRemotely(questID, questLogIndex) then
         AddTooltipLine(tooltip, "Left-click to complete quest", FINISHED_COLOR.r, FINISHED_COLOR.g, FINISHED_COLOR.b)
-    elseif IS_MAINLINE then
+    elseif Compat.UsesQuestPopupDetails() then
         AddTooltipLine(tooltip, "Left-click to open quest details", 0.7, 0.7, 0.7)
     else
         AddTooltipLine(tooltip, "Left-click to open quest map", 0.7, 0.7, 0.7)
@@ -2962,7 +3036,7 @@ function mouseHandlerAvailableCampaign:TitleButtonOnEnter()
             AddTooltipLine(tooltip, "Pickup is being tracked", 1, 0.82, 0.2)
         end
         AddTooltipLine(tooltip, "Left-click to focus the next campaign quest", 0.7, 0.7, 0.7)
-    elseif row.mapID and not IS_MAINLINE then
+    elseif row.mapID and not Compat.UsesQuestPopupDetails() then
         AddTooltipLine(tooltip, "Left-click to open the campaign area map", 0.7, 0.7, 0.7)
     end
     AddTooltipLine(tooltip, "Right-click for campaign options", 0.7, 0.7, 0.7)
@@ -2977,10 +3051,6 @@ function mouseHandlerAvailableCampaign:TitleButtonOnLeave()
 end
 
 function QuestKing:GetQuestDisplayData(questLogIndex)
-    if type(self.RecordPerformanceMetric) == "function" then
-        self:RecordPerformanceMetric("objectiveScanCount", 1)
-    end
-
     local info = GetQuestInfoByLogIndex(questLogIndex)
     if not info or info.isHeader then
         return nil
@@ -3043,10 +3113,6 @@ function QuestKing:GetTaskQuestDisplayData(questID, kindOverride)
     questID = SafeNumber(questID, nil)
     if not questID or questID <= 0 then
         return nil
-    end
-
-    if type(self.RecordPerformanceMetric) == "function" then
-        self:RecordPerformanceMetric("objectiveScanCount", 1)
     end
 
     local kind = kindOverride or self:GetQuestKind(questID)
@@ -3167,6 +3233,8 @@ function QuestKing:SetButtonToQuest(button, questLogIndex, displayData)
 
     local kindPrefix = GetKindPrefix(data.kind)
     local title = SafeString(data.title, UNKNOWN) or UNKNOWN
+    button.questTitle = title
+    button.questLevel = data.level
     local displayTitle = title
 
     if kindPrefix then
@@ -3175,6 +3243,10 @@ function QuestKing:SetButtonToQuest(button, questLogIndex, displayData)
 
     if data.tagBracket and data.kind == QUEST_KIND.NORMAL then
         displayTitle = ("%s %s"):format(title, data.tagBracket)
+    end
+
+    if opt.showQuestLevelInWatch and IsSafeNumber(data.level) and data.level > 0 then
+        displayTitle = ("[%s] %s"):format(tostring(data.level), displayTitle)
     end
 
     local titleLeftInset = LINE_LEFT_PADDING
@@ -3200,7 +3272,8 @@ function QuestKing:SetButtonToQuest(button, questLogIndex, displayData)
             if isEffectivelyComplete then
                 button.title:SetTextColor(TITLE_COMPLETE_COLOR.r, TITLE_COMPLETE_COLOR.g, TITLE_COMPLETE_COLOR.b)
             else
-                button.title:SetTextColor(TITLE_COLOR.r, TITLE_COLOR.g, TITLE_COLOR.b)
+                local color = opt.colorQuestTitlesByDifficulty and GetDifficultyColor(data.level) or TITLE_COLOR
+                button.title:SetTextColor(color.r, color.g, color.b)
             end
         end
 
@@ -3211,24 +3284,7 @@ function QuestKing:SetButtonToQuest(button, questLogIndex, displayData)
     end
 
     if button.level then
-        local col = GetDifficultyColor(data.level)
-        local lvlText = (IsSafeNumber(data.level) and data.level > 0) and ("[" .. tostring(data.level) .. "]") or ""
-        local levelLeftInset = 4
-
-        if itemInset > 0 and itemAnchorSide == "left" then
-            levelLeftInset = levelLeftInset + itemInset
-        end
-
-        button.level:SetText(lvlText)
-        button.level:SetTextColor(col.r or 1, col.g or 0.82, col.b or 0)
-        button.level:ClearAllPoints()
-        button.level:SetPoint("TOPLEFT", button, "TOPLEFT", levelLeftInset, -4)
-
-        if button.title and lvlText ~= "" then
-            button.title:ClearAllPoints()
-            button.title:SetPoint("TOPLEFT", button.level, "TOPRIGHT", LEVEL_GAP_X, 0)
-            button.title:SetPoint("RIGHT", button, "RIGHT", -titleRightInset, 0)
-        end
+        button.level:SetText("")
     end
 
     if button.completed then
@@ -3467,7 +3523,8 @@ local function GetLocalWorldQuestIDs()
         if questID
             and questID > 0
             and not seenQuestIDs[questID]
-            and IsWorldQuest(questID) then
+            and IsWorldQuest(questID)
+            and IsQuestWatchedCompat(questID) then
             seenQuestIDs[questID] = true
             worldQuestIDs[#worldQuestIDs + 1] = questID
         end
@@ -3552,12 +3609,22 @@ end
 
 local readableQuestIDsScratch = {}
 
+-- A rebuild may use only the watch list, while a cached refresh may still
+-- walk the log. Count actual scan starts, including early exits.
+local function RecordQuestLogPass(metric)
+    if QuestKing.Performance and QuestKing.Performance.enabled then
+        QuestKing:RecordPerformanceMetric("questLogScanCount", 1)
+        QuestKing:RecordPerformanceMetric(metric, 1)
+    end
+end
+
 local function CanReadCompleteQuestLog()
     local numEntries, numQuests = GetNumQuestLogEntriesCompat()
     if not numQuests or numQuests < 0 then
         return false
     end
 
+    RecordQuestLogPass("questValidationScanCount")
     wipe(readableQuestIDsScratch)
     local readableQuests = 0
     for questLogIndex = 1, numEntries do
@@ -3597,6 +3664,7 @@ local function ExpandCollapsedQuestLogHeaders()
     local questLogIndex = 1
     local numEntries = GetNumQuestLogEntriesCompat()
 
+    RecordQuestLogPass("questHeaderScanCount")
     while questLogIndex <= numEntries do
         local isHeader, isCollapsed = GetQuestHeaderState(questLogIndex)
         if isHeader and isCollapsed then
@@ -3778,6 +3846,7 @@ end
 
 local function AddQuestLogRows(rows, seenQuestIDs, self, includeDisplayData)
     local numEntries = GetNumQuestLogEntriesCompat()
+    RecordQuestLogPass("questPopulationScanCount")
     for questLogIndex = 1, numEntries do
         local info = GetQuestInfoByLogIndex(questLogIndex)
         if info and not info.isHeader and not info.isHidden then
@@ -3960,7 +4029,6 @@ function QuestKing:BuildQuestSortTable(forceBuild, refreshDisplayData)
 
     if type(self.RecordPerformanceMetric) == "function" then
         self:RecordPerformanceMetric("fullRebuildCount", 1)
-        self:RecordPerformanceMetric("questLogScanCount", 1)
     end
 
     wipe(questSortTable)

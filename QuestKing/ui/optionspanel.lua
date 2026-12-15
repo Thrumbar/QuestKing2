@@ -26,7 +26,7 @@ local PANEL_TITLE = "QuestKing"
 local PANEL_NAME = "QuestKingOptionsPanel"
 local PANEL_WIDTH = 620
 local PANEL_HEIGHT = 1560
-local DIAGNOSTIC_TITLE = "Diganostic"
+local DIAGNOSTIC_TITLE = "Diagnostics"
 local DIAGNOSTIC_PANEL_NAME = PANEL_NAME .. "Diganostic"
 
 local optionDefinitions = {}
@@ -51,11 +51,15 @@ local managedOptionKeys = {
     disableBlizzard = true,
     attachWorldQuestTracker = true,
     enableItemPopups = true,
+    showQuestLevelInWatch = true,
+    colorQuestTitlesByDifficulty = true,
     showCompletedObjectives = true,
     hideSupersedingObjectives = true,
     trackerPopulationPolicy = true,
     showAvailableCampaignSteps = true,
     enableScenarioTracker = true,
+    showDungeonBosses = true,
+    showRaidBosses = true,
     respectScenarioCriteriaVisibility = true,
     preferRaidScenarioLabel = true,
     showScenarioObjectivesInRaids = true,
@@ -108,11 +112,15 @@ local presentationRefreshKeys = {
 }
 
 local renderRefreshKeys = {
+    showQuestLevelInWatch = true,
+    colorQuestTitlesByDifficulty = true,
     showCompletedObjectives = true,
     hideSupersedingObjectives = true,
     trackerPopulationPolicy = true,
     showAvailableCampaignSteps = true,
     enableScenarioTracker = true,
+    showDungeonBosses = true,
+    showRaidBosses = true,
     respectScenarioCriteriaVisibility = true,
     preferRaidScenarioLabel = true,
     showScenarioObjectivesInRaids = true,
@@ -978,6 +986,8 @@ local function BuildPanel()
     }, "ANCHOR_RIGHT", y)
 
     y = AddSection("Quest Behavior", "Controls what quest information is shown inside normal quest rows.", y - 8)
+    y = AddCheck("showQuestLevelInWatch", "Show quest level in watch window", "Adds the quest level before the title. Quest tooltips always show a known level.", y)
+    y = AddCheck("colorQuestTitlesByDifficulty", "Color quest titles by difficulty", "Uses the game's difficulty colors relative to your level for in-progress quests.", y)
     y = AddCheck("enableItemPopups", "Enable item-start quest popups", "Shows a QuestKing popup when looting an item that starts a quest.", y)
     y = AddChoice("showCompletedObjectives", "Completed Objectives", "Controls how completed objective lines are shown.", {
         { label = "Hidden", value = false },
@@ -992,7 +1002,11 @@ local function BuildPanel()
     y = AddCheck("hideSupersedingObjectives", "Hide superseded objectives", "Hides old objective tiers when newer objective steps supersede them.", y)
     y = AddCheck("showAvailableCampaignSteps", "Show campaign continuation hints", "Shows Blizzard-style campaign continuation rows, such as Continue the campaign by accepting the next quest. Turn this off to keep the watch frame less cluttered.", y)
 
-    y = AddSection("Scenario, Dungeon & Raid Content", "Controls objective blocks supplied through Blizzard's scenario APIs for instanced content.", y - 8)
+    y = AddSection("Scenario, Dungeon & Raid Content", "Choose which objectives and encounter details appear while you are in an instance.", y - 8)
+    if _G.WOW_PROJECT_MISTS_CLASSIC and _G.WOW_PROJECT_ID == _G.WOW_PROJECT_MISTS_CLASSIC then
+        y = AddCheck("showDungeonBosses", "Show dungeon bosses", "List living and defeated bosses on every dungeon difficulty. The list stays visible when completed quest objectives are hidden.", y)
+        y = AddCheck("showRaidBosses", "Show raid bosses", "Show raid progress and each boss's status on every difficulty. Use the current wing when Raid Finder supplies its boss list.", y)
+    end
     y = AddCheck("enableScenarioTracker", "Enable scenario tracker blocks", "Allows scenario, delve, dungeon, and raid-style objective blocks when Blizzard exposes scenario data.", y)
     y = AddCheck("respectScenarioCriteriaVisibility", "Respect Blizzard criteria visibility", "Hides criteria rows when Blizzard reports they should not be displayed.", y)
     y = AddCheck("preferRaidScenarioLabel", "Prefer raid label for raid scenario data", "Labels scenario-backed raid content as Raid when applicable.", y)
@@ -1046,33 +1060,15 @@ local function BuildPanel()
     return panel
 end
 
-local function RefreshDiagnosticControls()
-    if not diagnosticPanel then
-        return
-    end
-
-    local ok, profile = SafeCallMethod(QuestKing, "GetPerformanceProfile")
-    local available = ok and type(profile) == "table"
-        and type(QuestKing.ParseSlash) == "function"
-    local enabled = available and profile.enabled == true
-
-    if not available then
-        diagnosticPanel.statusText:SetText("Profiling: Unavailable")
-    elseif enabled then
-        diagnosticPanel.statusText:SetText("Profiling: |cff66ff66On|r")
-    else
-        diagnosticPanel.statusText:SetText("Profiling: Off")
-    end
-
-    for index = 1, #diagnosticPanel.controls do
-        local button = diagnosticPanel.controls[index]
+local function SetDiagnosticButtons(buttons, available, enabled, validInput)
+    for index = 1, #buttons do
+        local button = buttons[index]
         local usable = available
         if button.action == "on" then
-            usable = available and not enabled
+            usable = available and not enabled and validInput
         elseif button.action == "off" then
-            usable = enabled
+            usable = available and enabled
         end
-
         if usable then
             button:Enable()
         else
@@ -1081,19 +1077,130 @@ local function RefreshDiagnosticControls()
     end
 end
 
-local function RunDiagnosticAction(action)
+local function ReadTraceInput(input)
+    local text = input:GetText()
+    -- A restricted value must never be treated as the blank "all quests" filter.
+    if QuestKing.IsSecretValue and QuestKing.IsSecretValue(text) then
+        return nil
+    end
+    return text
+end
+
+local function RefreshDiagnosticControls()
+    if not diagnosticPanel then
+        return
+    end
+
+    -- Read flags only. Reopening Settings or typing an ID should not update
+    -- profiling clocks, query the quest log or build a formatted trace report.
+    local ready = type(QuestKing.ParseSlash) == "function"
+    local profile = QuestKing.Performance
+    local available = ready and type(profile) == "table"
+        and type(QuestKing.SetPerformanceProfilingEnabled) == "function"
+        and type(QuestKing.GetPerformanceProfile) == "function"
+        and type(QuestKing.ResetPerformanceProfile) == "function"
+    local enabled = available and profile.enabled == true
+    if not available then
+        diagnosticPanel.statusText:SetText("Profiling: Unavailable")
+    elseif enabled then
+        diagnosticPanel.statusText:SetText("Profiling: |cff66ff66On|r")
+    else
+        diagnosticPanel.statusText:SetText("Profiling: Off")
+    end
+    SetDiagnosticButtons(diagnosticPanel.controls, available, enabled, true)
+
+    local traceAvailable = ready and type(QuestKing.GetQuestTrackingTraceFilter) == "function"
+        and type(QuestKing.IsValidTraceQuestID) == "function"
+        and type(QuestKing.SetQuestTrackingTraceEnabled) == "function"
+        and type(QuestKing.GetQuestTrackingTrace) == "function"
+        and type(QuestKing.ResetQuestTrackingTrace) == "function"
+    local recording = traceAvailable and QuestKing.trackingTraceEnabled == true
+    local input = diagnosticPanel.questInput
+    local text = ReadTraceInput(input)
+    if not traceAvailable then
+        diagnosticPanel.traceStatus:SetText("TrackTrace: Unavailable")
+    elseif recording then
+        local id = QuestKing:GetQuestTrackingTraceFilter()
+        local selected = id and tostring(id) or ""
+        if text and text ~= selected then
+            input:SetText(selected)
+            text = selected
+        end
+        diagnosticPanel.traceStatus:SetText("TrackTrace: |cff66ff66On|r    " .. (id and ("Quest " .. selected) or "All quests"))
+    else
+        diagnosticPanel.traceStatus:SetText("TrackTrace: Off")
+    end
+
+    local valid = text == "" or (traceAvailable and QuestKing.IsValidTraceQuestID(text))
+    if recording or not traceAvailable then
+        input:ClearFocus()
+        input:Disable()
+        diagnosticPanel.questHint:SetText(recording and "Stop the trace to change the filter." or "")
+    else
+        input:Enable()
+        if not text then
+            diagnosticPanel.questHint:SetText("|cffff7777Quest ID unavailable. Try again later.|r")
+        else
+            diagnosticPanel.questHint:SetText(valid and "Leave blank to follow all quests."
+                or "|cffff7777Enter a quest ID from 1 to 2147483647.|r")
+        end
+    end
+    SetDiagnosticButtons(diagnosticPanel.traceControls, traceAvailable, recording, valid)
+end
+
+local function RunDiagnosticAction(group, action)
     if type(QuestKing.ParseSlash) ~= "function" then
-        Print("Performance profiling is not available.")
+        Print("Diagnostics are unavailable.")
         RefreshDiagnosticControls()
         return
     end
 
-    local ok, err = pcall(QuestKing.ParseSlash, "perf " .. action)
-    if not ok then
-        SafeError(err)
+    local command = group .. " " .. action
+    if group == "tracktrace" and action == "on" then
+        local id
+        if diagnosticPanel then
+            id = ReadTraceInput(diagnosticPanel.questInput)
+        else
+            id = tostring(QuestKing:GetQuestTrackingTraceFilter() or "")
+        end
+        if not id then
+            Print("Quest ID unavailable. Try again later.")
+            return
+        end
+        if id ~= "" then
+            if not QuestKing.IsValidTraceQuestID(id) then
+                Print("Check the quest ID in QuestKing Diagnostics or clear it to follow all quests.")
+                return
+            end
+            command = command .. " " .. id
+        end
     end
 
-    RefreshDiagnosticControls()
+    local ok, err = pcall(QuestKing.ParseSlash, command)
+    if not ok then
+        SafeError(err)
+        RefreshDiagnosticControls()
+    end
+end
+
+local function DiagnosticButtonOnClick(self)
+    RunDiagnosticAction(self.group, self.action)
+end
+
+local function CreateDiagnosticButtons(parent, group, buttons, definitions, y)
+    local gap = 10
+    local width = (CONTENT_WIDTH - gap * (#definitions - 1)) / #definitions
+    local prefix = DIAGNOSTIC_PANEL_NAME .. (group == "perf" and "Action" or "TraceAction")
+    for index, definition in ipairs(definitions) do
+        local button = CreateFrame("Button", prefix .. index, parent, "UIPanelButtonTemplate")
+        button:SetPoint("TOPLEFT", parent, "TOPLEFT", CONTENT_LEFT + (index - 1) * (width + gap), y)
+        button:SetSize(width, 26)
+        button:SetText(definition.label)
+        button.group = group
+        button.action = definition.action
+        button:SetScript("OnClick", DiagnosticButtonOnClick)
+        table_insert(buttons, button)
+    end
 end
 
 local function BuildDiagnosticPanel()
@@ -1105,6 +1212,7 @@ local function BuildDiagnosticPanel()
     diagnosticPanel.name = DIAGNOSTIC_TITLE
     diagnosticPanel.parent = PANEL_TITLE
     diagnosticPanel.controls = {}
+    diagnosticPanel.traceControls = {}
     diagnosticPanel:Hide()
 
     local scrollFrame = CreateFrame("ScrollFrame", DIAGNOSTIC_PANEL_NAME .. "ScrollFrame", diagnosticPanel, "UIPanelScrollFrameTemplate")
@@ -1115,50 +1223,58 @@ local function BuildDiagnosticPanel()
     content:SetSize(PANEL_WIDTH, 460)
     scrollFrame:SetScrollChild(content)
 
-    CreateText(content, DIAGNOSTIC_TITLE, "GameFontNormalLarge", CONTENT_LEFT, -18)
-    CreateWrappedText(
-        content,
-        "Start profiling, reproduce the tracker problem, then show the "
-            .. "status before stopping. Results appear in chat.",
-        "GameFontHighlightSmall",
-        CONTENT_LEFT,
-        -52,
-        CONTENT_WIDTH
-    )
-    diagnosticPanel.statusText = CreateText(content, "Profiling: Off", "GameFontNormal", CONTENT_LEFT, -104)
+    CreateText(content, DIAGNOSTIC_TITLE, "GameFontNormalLarge", CONTENT_LEFT, -16)
+    CreateWrappedText(content, "Start a recording, reproduce the problem, then stop and print the report in chat.",
+        "GameFontHighlightSmall", CONTENT_LEFT, -44, CONTENT_WIDTH)
+    CreateDivider(content, -76)
 
-    local actions = {
-        { action = "on", label = "Start Profiling", description = "Clears the counters and starts a new recording." },
-        { action = "status", label = "Show Status", description = "Prints refresh counts, scans, layout work, and update times in chat." },
-        { action = "reset", label = "Reset Counters", description = "Clears the counters without changing whether profiling is running." },
-        { action = "off", label = "Stop Profiling", description = "Stops recording and keeps the counters available for Show Status." },
-    }
+    diagnosticPanel.traceStatus = CreateText(content, "TrackTrace: Off", "GameFontNormal", CONTENT_LEFT, -92)
+    CreateText(content, "Quest ID", "GameFontHighlight", CONTENT_LEFT, -126)
+    local input = CreateFrame("EditBox", DIAGNOSTIC_PANEL_NAME .. "QuestID", content, "InputBoxTemplate")
+    diagnosticPanel.questInput = input
+    input:SetPoint("TOPLEFT", content, "TOPLEFT", CONTENT_LEFT + 76, -119)
+    input:SetSize(120, 26)
+    input:SetAutoFocus(false)
+    -- Accept enough characters to reject an overlong paste instead of silently
+    -- truncating it to a different, valid ten-digit ID.
+    input:SetMaxLetters(16)
+    input:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+    input:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+    input:SetScript("OnHide", function(self) self:ClearFocus() end)
+    input:SetScript("OnTextChanged", function(_, userInput)
+        if userInput then
+            RefreshDiagnosticControls()
+        end
+    end)
+    diagnosticPanel.questHint = CreateWrappedText(content, "", "GameFontHighlightSmall",
+        CONTENT_LEFT + 214, -126, CONTENT_WIDTH - 214)
 
-    for index = 1, #actions do
-        local definition = actions[index]
-        local y = -142 - ((index - 1) * 60)
-        local button = CreateFrame("Button", DIAGNOSTIC_PANEL_NAME .. "Action" .. index, content, "UIPanelButtonTemplate")
-        button:SetPoint("TOPLEFT", content, "TOPLEFT", CONTENT_LEFT, y)
-        button:SetSize(150, 26)
-        button:SetText(definition.label)
-        button.action = definition.action
-        button:SetScript("OnClick", function(self)
-            RunDiagnosticAction(self.action)
-        end)
-        table_insert(diagnosticPanel.controls, button)
+    CreateDiagnosticButtons(content, "tracktrace", diagnosticPanel.traceControls, {
+        { action = "on", label = "Start Trace" },
+        { action = "status", label = "Show Status" },
+        { action = "full", label = "Full Trace" },
+        { action = "reset", label = "Reset Trace" },
+        { action = "off", label = "Stop Trace" },
+    }, -158)
+    CreateWrappedText(content, "Show Status prints the last 12 watch and focus records. Full Trace prints up to 64 records with available caller details.",
+        "GameFontHighlightSmall", CONTENT_LEFT, -194, CONTENT_WIDTH)
+    CreateDivider(content, -236)
 
-        CreateWrappedText(content, definition.description, "GameFontHighlightSmall", CONTENT_LEFT + 166, y - 4, CONTENT_WIDTH - 166)
-    end
+    diagnosticPanel.statusText = CreateText(content, "Profiling: Off", "GameFontNormal", CONTENT_LEFT, -252)
+    CreateDiagnosticButtons(content, "perf", diagnosticPanel.controls, {
+        { action = "on", label = "Start Profiling" },
+        { action = "status", label = "Show Status" },
+        { action = "reset", label = "Reset Counters" },
+        { action = "off", label = "Stop Profiling" },
+    }, -280)
+    CreateWrappedText(content, "Show Status prints tracker refresh times, scans, layout work and any recorded errors.",
+        "GameFontHighlightSmall", CONTENT_LEFT, -316, CONTENT_WIDTH)
+    CreateDivider(content, -354)
 
-    CreateWrappedText(
-        content,
-        "Profiling is off by default. Counters are kept for this session "
-            .. "and are cleared by reloading or restarting the game.",
-        "GameFontHighlightSmall",
-        CONTENT_LEFT,
-        -392,
-        CONTENT_WIDTH
-    )
+    CreateWrappedText(content, "Start clears the previous recording. Reset clears data and keeps the current recording state. Stop preserves the report until you reset, start again, reload or log out.",
+        "GameFontHighlightSmall", CONTENT_LEFT, -370, CONTENT_WIDTH)
+    CreateWrappedText(content, "Assign shortcuts in Options > Keybindings > QuestKing.",
+        "GameFontNormalSmall", CONTENT_LEFT, -422, CONTENT_WIDTH)
 
     diagnosticPanel.OnRefresh = RefreshDiagnosticControls
     diagnosticPanel.OnCommit = function() end
@@ -1316,4 +1432,48 @@ end)
 QuestKing.ApplySavedOptions = ApplySavedOptions
 QuestKing.OpenOptions = OpenOptions
 QuestKing.RefreshOptionsPanel = RefreshControls
+QuestKing.RefreshDiagnosticControls = RefreshDiagnosticControls
 _G.QuestKing_OpenOptions = OpenOptions
+
+-- Blizzard reads these labels for the QuestKing section in Game > Keybindings.
+-- Bindings.xml supplies the actions. Only the player assigns keys.
+_G.BINDING_HEADER_QUESTKING = PANEL_TITLE
+_G.BINDING_NAME_QUESTKING_OPTIONS = "Open QuestKing Options"
+_G.BINDING_NAME_QUESTKING_DIAGNOSTICS = "Open QuestKing Diagnostics"
+_G.BINDING_NAME_QUESTKING_COLLAPSE = "Collapse or Expand Tracker"
+_G.BINDING_NAME_QUESTKING_MODE = "Cycle Tracker Mode"
+_G.BINDING_NAME_QUESTKING_REFRESH = "Refresh Tracker"
+_G.BINDING_NAME_QUESTKING_TRACKTRACE = "Start or Stop TrackTrace"
+_G.BINDING_NAME_QUESTKING_TRACKTRACE_STATUS = "Print TrackTrace Status"
+_G.BINDING_NAME_QUESTKING_TRACKTRACE_FULL = "Print Full TrackTrace"
+_G.BINDING_NAME_QUESTKING_PERF = "Start or Stop Profiling"
+_G.BINDING_NAME_QUESTKING_PERF_STATUS = "Print Profiler Status"
+
+function QuestKing.RunKeyBinding(action)
+    if action == "options" or action == "diagnostics" then
+        if type(_G.InCombatLockdown) == "function" and _G.InCombatLockdown() then
+            Print("Open QuestKing settings after combat.")
+        elseif action == "diagnostics" then
+            OpenDiagnosticOptions()
+        else
+            OpenOptions()
+        end
+    elseif action == "collapse" then
+        QuestKing.Tracker:ToggleCollapsed()
+    elseif action == "mode" then
+        local tracker = QuestKing.Tracker
+        tracker.ModeButtonOnClick(tracker.modeButton, "LeftButton")
+    elseif action == "refresh" then
+        QueueTrackerRefresh(true, "displaydata")
+    elseif action == "tracktrace" then
+        RunDiagnosticAction("tracktrace", QuestKing.trackingTraceEnabled and "off" or "on")
+    elseif action == "tracktrace_status" then
+        RunDiagnosticAction("tracktrace", "status")
+    elseif action == "tracktrace_full" then
+        RunDiagnosticAction("tracktrace", "full")
+    elseif action == "perf" then
+        RunDiagnosticAction("perf", QuestKing.Performance.enabled and "off" or "on")
+    elseif action == "perf_status" then
+        RunDiagnosticAction("perf", "status")
+    end
+end

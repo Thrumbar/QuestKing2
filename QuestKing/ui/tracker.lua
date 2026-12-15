@@ -1413,13 +1413,20 @@ function Tracker:ApplyDeferredProtectedPresentation()
 end
 
 function Tracker.MinimizeButtonOnClick(self, mouse)
-    EnsureSavedVariables()
     local opt = GetOptions()
 
     if IsShiftKeyDown() and (not opt.allowDrag) then
+        EnsureSavedVariables()
         Tracker:CyclePresetPosition()
         return
     end
+
+    Tracker:ToggleCollapsed(mouse == "RightButton")
+end
+
+-- A Shift-modified key binding must never invoke the mouse positioning shortcut.
+function Tracker:ToggleCollapsed(hideAll)
+    EnsureSavedVariables()
 
     -- The tracker may be anchored from its bottom or center. Its height changes
     -- when rows are minimized or restored, which would otherwise move the
@@ -1427,7 +1434,7 @@ function Tracker.MinimizeButtonOnClick(self, mouse)
     -- position during the next successful layout resize.
     Tracker._preserveHeaderPositionOnNextResize = true
 
-    if mouse == "RightButton" then
+    if hideAll then
         QuestKingDBPerChar.trackerCollapsed = 2
         PlaySoundSafe(SOUNDKIT and SOUNDKIT.IG_MINIMAP_CLOSE)
     elseif (QuestKingDBPerChar.trackerCollapsed or 0) ~= 0 then

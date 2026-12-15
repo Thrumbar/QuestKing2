@@ -490,6 +490,9 @@ end
 
 local function getQuestObjectiveInfoCompat(questID, objectiveIndex, displayComplete)
     if C_QuestLog and C_QuestLog.GetQuestObjectives then
+        if QuestKing.Performance and QuestKing.Performance.enabled then
+            QuestKing:RecordPerformanceMetric("objectiveModernReadCount", 1)
+        end
         local objectives = C_QuestLog.GetQuestObjectives(questID)
         if objectives and objectives[objectiveIndex] then
             local objective = objectives[objectiveIndex]
@@ -505,6 +508,9 @@ local function getQuestObjectiveInfoCompat(questID, objectiveIndex, displayCompl
     end
 
     if GetQuestObjectiveInfo then
+        if QuestKing.Performance and QuestKing.Performance.enabled then
+            QuestKing:RecordPerformanceMetric("objectiveInfoReadCount", 1)
+        end
         local text, objectiveType, isDone =
             GetQuestObjectiveInfo(questID, objectiveIndex, displayComplete)
         return text, objectiveType, isDone, nil

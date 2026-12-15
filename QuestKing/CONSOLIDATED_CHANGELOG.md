@@ -1,5 +1,170 @@
 # QuestKing Consolidated Changelog
 
+## 3.1.7 MoP Classic raid progress (2026-12-15)
+
+- Added raid boss progress above the quest list in Combined and Quests
+  views on MoP Classic 5.5.4. The previous boss list skipped raids that
+  had no scenario objectives. The new list works on every raid difficulty.
+- Added **Show raid bosses** under **Scenario, Dungeon & Raid Content**.
+  The new setting defaults to on and works independently of dungeon bosses,
+  scenario objectives and completed quest objectives.
+- Read the full raid roster across floors from the Encounter Journal or map.
+  Use the active wing when Raid Finder provides a list. Keep weekly loot
+  eligibility separate from the group's progress.
+- Check the active instance lock or a saved raid matching the instance and
+  difficulty. Update on confirmed kills, ignore wipes and duplicate reports,
+  and clear progress on exit. Show Unknown when a status is unavailable.
+  No recurring timers or extra quest scans were added.
+- Kept dungeon tracking, Proving Grounds waves and Abundance fixes. No
+  changes to TOCs or libraries. Lua 5.1 simulations passed. Confirm in
+  Siege of Orgrimmar after a kill and again after a UI reload.
+
+## 3.1.7 MoP Classic dungeon bosses (2026-12-15)
+
+- Added a separate boss list above watched quests for MoP Classic 5.5.4
+  dungeons on all difficulties, including Normal, Heroic and Challenge Mode.
+  The list shows each boss and how many the group has defeated. It remains
+  visible when completed quest objectives are hidden.
+- Added **Show dungeon bosses** to **Scenario, Dungeon & Raid Content** in
+  QuestKing settings. It is enabled by default on MoP Classic.
+- Read the dungeon's Encounter Journal entries and fall back to map pins
+  when needed. Refresh on encounter and instance events. A wipe does not
+  advance the count. Show Unknown when completion data is unavailable.
+- Keep kills in memory for the current visit. Read the client's progress
+  again on entry or reload. Clear the list on exit and reset it on a new
+  Challenge Mode attempt. No recurring timer or extra quest scan is needed.
+- Preserved Challenge Mode objectives and timer, Proving Grounds waves,
+  Abundance updates and deselection. No TOC or library changes.
+- Lua 5.1 simulations passed. In-game confirmation remains open, especially
+  for a reload in the middle of a Normal dungeon.
+
+## 3.1.7 Proving Grounds wave timer (2026-12-15)
+
+- Keep the Proving Grounds header and scenario row in place when the preparation
+  countdown ends. Display the wave number and its remaining time in minutes and
+  seconds without requiring a new row during combat.
+- Read Blizzard's timer ID at wave start. Recover the active timer after a reload
+  and retry up to three times if the wave details and elapsed time arrive apart.
+  Keep ordinary scenario objectives available until a wave timer is confirmed.
+- Use Blizzard's per-wave duration and elapsed time. Preserve the Endless score
+  across tracker refreshes, reserve room for the bar and stop updating a
+  released timer. No extra quest scans run on countdown ticks.
+- Retain the Abundance timer and deselection fixes. No TOC or library changes.
+- Lua 5.1 simulations passed for MoP Classic 5.5.4 and Retail 12.1.7. The reported
+  MoP Classic trial still needs an in-game retest.
+
+## 3.1.7 Abundance timer refresh (2026-12-14)
+
+- Refresh the selected activity's timed text once per second using Blizzard's
+  localized widget text. The watch now advances while the character is idle.
+- Read the widget data passed to UPDATE_UI_WIDGET so changes to the selected
+  activity reach the watch. Ignore widget updates from unrelated sets.
+- Update changed text in place. Reuse one timer, skip reads while the row is
+  hidden, and stop when the pin is deselected or the timed row is removed.
+- Preserve the Abundance Deselection Fix and all earlier changes. The Lua 5.1
+  simulation passed. In-game validation remains open.
+
+## 3.1.7 Area POI deselection refresh (2026-12-13)
+
+- Refresh activity rows when SUPER_TRACKING_CHANGED leaves the quest focus ID
+  unchanged. Area POI selection and deselection can both have quest focus zero.
+- Let Blizzard's existing second-click ClearAllSuperTracked action remove the
+  selected activity row on the next tracker refresh.
+- Include preceding Abundance activity, world quest toggle and Forever fixes.
+
+## 3.1.7 Selected Area POI activity tracking (2026-12-13)
+
+- Display the selected Area POI in an Activities section, including Abundance:
+  Skinning Den. Resolve data from the displayed map, player map or last resolved
+  activity map so selecting a distant activity and closing the map remains usable.
+- Render available description and supported text/status-bar widget data from
+  the POI tooltip and icon widget sets. Refresh on matching widget changes and
+  Area POI updates, and remove the row when map-pin tracking ends.
+- Reuse tracker rows and feature-check APIs for clients without Area POI tracking.
+- Include all world quest click-toggle, focus, unwatch and Forever map mitigation
+  changes from the preceding builds. In-game Abundance validation is pending.
+
+## 3.1.7 World quest click toggle (2026-12-13)
+
+- When world quest navigation focus is cleared, remove that world's quest watch.
+  This makes a second normal Blizzard map-pin click remove the tracker entry.
+  Explicitly clearing world quest focus also removes its watch.
+- Require nearby world quests discovered through GetTasksTable to be watched
+  before adding them to QuestKing's quest population.
+- Include the preceding focus, unwatch-menu and Forever map mitigation changes.
+
+## 3.1.7 World quest focus and unwatch follow-up (2026-12-13)
+
+- Restore the world quest focus guard missing from the uploaded TrackTrace and
+  Keybindings base. Preserve selected active world quests without regular log
+  entries while retaining focus recovery for removed regular quests.
+- Make world quest Track/Untrack menu actions use the watch list and existing
+  world quest tracking APIs. Regular quest navigation focus keeps its existing
+  menu behavior.
+- Include the Forever popup-details map mitigation and all uploaded diagnostics
+  and keybinding changes. Live world quest interaction retesting is pending.
+
+## 3.1.7 Forever quest map taint mitigation (2026-12-13)
+
+- Route Forever quest-row clicks and Open Quest Details through the popup-details
+  handling already used on Retail.
+- Suppress the legacy Open Quest Map action and map-only campaign fallback on
+  Forever, whose map uses protected pooled pins. Update the associated tooltips.
+- Retain campaign quest-offer focus and all existing diagnostics and keybindings.
+- Live verification of the reported combat SetPassThroughButtons block is pending.
+
+## 3.1.7 TrackTrace controls and QuestKing keybindings (2026-12-13)
+
+- Add TrackTrace to **QuestKing → Diagnostics** alongside the profiler. Start,
+  stop, show status, print the full trace or reset the trace from the panel.
+- Accept an optional quest ID. Validate the filter before starting and lock it
+  while recording. Keep buttons and recording indicators in sync with chat
+  commands and shortcuts.
+- Add ten unassigned actions under **Options → Keybindings → QuestKing** for
+  settings, tracker controls, TrackTrace and profiling. Preserve the tracker's
+  position when a collapse shortcut uses Shift.
+- Keep both diagnostics off by default and reuse the existing recording paths.
+  Add no polling, saved settings, TOC edits or changes to shared libraries.
+- Built on the December 13 diagnostics build. Offline Lua 5.1 tests exercised
+  all ten actions and both settings paths with six supplied client snapshots.
+  In-game key assignment and visual verification remain pending.
+
+## 3.1.7 Tracking trace and profiler diagnostics (2026-12-13)
+
+- Capture Classic and modern focus events, retain watch-list direction and
+  distinguish unreadable state from an unwatched quest. Show Blizzard watches,
+  QuestKing row requests and Classic watch expiry separately.
+- Add optional quest filtering, per-quest watch transition checks after existing
+  refreshes, a 64-record history, read-only status, full caller output and reset.
+- Separate completed refresh timing from aborts, retries and invalid samples.
+  Attribute coalesced requests to quest events, separate combat origin from
+  execution and identify work queued before a reset.
+- Count actual log passes and objective reads. Report caught failures and
+  Blizzard action restrictions naming QuestKing during profiling.
+- Accept /qk pref as an alias for /qk perf. Keep both diagnostics off by default.
+  Add no polling timers, saved settings, TOC changes or library changes.
+- Built on the December 11 cumulative quest-level release. Lua 5.1 simulation
+  passed across six supplied client configurations. Live validation is pending.
+
+## 3.1.7 Quest level display options (2026-12-11)
+
+- Add independent watch-window checkboxes for quest-level prefixes and difficulty-colored titles. Both default to off.
+- Show known quest levels in quest tooltips regardless of watch-window settings.
+- Use the client difficulty color for in-progress quest titles and retain completion and failure colors.
+
+## 3.1.7 Classic Era Shrine Bauble support (2026-12-05)
+
+- Consolidate verified Classic quest-use item associations into a shared lookup.
+- Show Shrine Bauble (15877) for Trial of the Lake (28 and 29) when carried and native special-item data is absent. Preserve the Horn of Awakening and reusable item persistence.
+- Exclude unrelated Shiny Bauble fishing lure (6529). Retain existing timer, secure button and combat behavior.
+
+## 3.1.7 Cumulative reusable quest item persistence (2026-12-05)
+
+- Rebase persistence on the December 1 Horn of Awakening full release, retaining the timer display, labels, Blizzard timer suppression, font and position fixes.
+- Remember native quest-item associations and the existing Classic Era horn fallback while carried or equipped, including after quest completion until turn-in.
+- Reuse the existing bag-item secure action, cooldown and tooltip paths; clear associations on acceptance, removal and turn-in and refresh on inventory/equipment events.
+- No new polling timers; TOCs and libraries unchanged. Live validation pending.
+
 ## 3.1.7 Classic Era Horn of Awakening hotfix (2026-12-01)
 
 - For The Sleeper Has Awakened, show the carried Horn of Awakening on the
