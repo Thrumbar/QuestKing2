@@ -972,10 +972,31 @@ if QuestKing.ObserveInstanceBossEvent then
     Events.ENCOUNTER_END = OnInstanceBossEvent
     Events.UPDATE_INSTANCE_INFO = OnInstanceBossEvent
     Events.PLAYER_DIFFICULTY_CHANGED = OnInstanceBossEvent
-    Events.CHALLENGE_MODE_RESET = OnInstanceBossEvent
-    Events.INSTANCE_LOCK_START = OnInstanceBossEvent
-    Events.INSTANCE_LOCK_STOP = OnInstanceBossEvent
-    Events.LFG_UPDATE = OnInstanceBossEvent
+    if QuestKing.usesClassicDungeonBosses then
+        Events.PLAYER_LOGOUT = OnInstanceBossEvent
+        -- Many older bosses have no encounter script. Listen for their deaths
+        -- only during a visit with a matching creature roster.
+        function QuestKing:SetDungeonDeathEvents(enabled)
+            if enabled == (Events.UNIT_DIED ~= nil) then
+                return
+            end
+            if enabled then
+                Events.UNIT_DIED = OnInstanceBossEvent
+                Events.PARTY_KILL = OnInstanceBossEvent
+                RegisterEventSafe(EventsFrame, "UNIT_DIED")
+                RegisterEventSafe(EventsFrame, "PARTY_KILL")
+            else
+                Events.UNIT_DIED, Events.PARTY_KILL = nil, nil
+                pcall(EventsFrame.UnregisterEvent, EventsFrame, "UNIT_DIED")
+                pcall(EventsFrame.UnregisterEvent, EventsFrame, "PARTY_KILL")
+            end
+        end
+    else
+        Events.CHALLENGE_MODE_RESET = OnInstanceBossEvent
+        Events.INSTANCE_LOCK_START = OnInstanceBossEvent
+        Events.INSTANCE_LOCK_STOP = OnInstanceBossEvent
+        Events.LFG_UPDATE = OnInstanceBossEvent
+    end
 end
 
 Events.CHALLENGE_MODE_START = function()
@@ -1006,7 +1027,7 @@ Events.PLAYER_ENTERING_WORLD = function(
     isReloadingUi
 )
     if QuestKing.ObserveInstanceBossEvent then
-        QuestKing:ObserveInstanceBossEvent(event)
+        QuestKing:ObserveInstanceBossEvent(event, isInitialLogin, isReloadingUi)
     end
     SafeCallMethod(QuestKing, "ObserveWorldTimer", event)
     RefreshScenarioCriteriaState()
@@ -1041,6 +1062,9 @@ if IS_MAINLINE then
 end
 
 Events.PLAYER_REGEN_ENABLED = function()
+    if QuestKing.usesClassicDungeonBosses then
+        QuestKing:ObserveInstanceBossEvent("PLAYER_REGEN_ENABLED")
+    end
     SafeCallMethod(QuestKing, "ReconcileAfterCombat")
 end
 

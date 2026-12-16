@@ -4,6 +4,7 @@ local Compat = QuestKing.Compatibility and QuestKing.Compatibility.Common or {}
 
 local opt = QuestKing.options
 local opt_colors = opt.colors
+local classicDungeon = QuestKing.usesClassicDungeonBosses
 
 local WatchButton = QuestKing.WatchButton
 local getObjectiveColor = QuestKing.GetObjectiveColor
@@ -1142,6 +1143,7 @@ local function AddScenarioTextLine(button, text, rightText, r, g, b, useIcon)
     end
 
     FreeScenarioLineBars(line)
+    if classicDungeon and line then line.dungeonCreatureID = nil end
     return line
 end
 
@@ -1235,9 +1237,9 @@ local function GetScenarioHeader(scenarioName)
     return header
 end
 
--- Mists dungeons and raids can have journal encounters without a scenario step. Keep
--- the roster independent of quest completion, scenario criteria and timers.
-if _G.WOW_PROJECT_MISTS_CLASSIC and _G.WOW_PROJECT_ID == _G.WOW_PROJECT_MISTS_CLASSIC then
+-- Dungeon and raid encounters can exist without scenario steps.
+local ConfirmDungeonCriterion
+if classicDungeon or (_G.WOW_PROJECT_MISTS_CLASSIC and _G.WOW_PROJECT_ID == _G.WOW_PROJECT_MISTS_CLASSIC) then
     local activeRun
     local checkInstance = true
     local retryDelays = { 0.35, 1.25 }
@@ -1259,7 +1261,7 @@ if _G.WOW_PROJECT_MISTS_CLASSIC and _G.WOW_PROJECT_ID == _G.WOW_PROJECT_MISTS_CL
         if run.isRaid then
             return opt.showRaidBosses
         end
-        return opt.showDungeonBosses and C_EncounterJournal ~= nil
+        return opt.showDungeonBosses and (classicDungeon or C_EncounterJournal ~= nil)
     end
 
     -- A raid entered through the finder can be just one wing of a larger map.
@@ -1285,9 +1287,17 @@ if _G.WOW_PROJECT_MISTS_CLASSIC and _G.WOW_PROJECT_ID == _G.WOW_PROJECT_MISTS_CL
         end
         checkInstance = false
         local name, kind, difficulty, _, _, _, _, mapID, _, lfgID = Read(GetInstanceInfo)
+        -- Entry can precede the map ID. The queued world refresh gets
+        -- another chance to read it without starting a polling timer.
+        if classicDungeon and (not kind or (kind == "party" and (not mapID or mapID <= 0))) then
+            checkInstance = true
+            activeRun = nil
+            return
+        end
         local raid = kind == "raid"
         local challenge = difficulty == (DIFFICULTY_DUNGEON_CHALLENGE or 8)
-        if (not raid and kind ~= "party" and not (kind == "scenario" and challenge))
+        if (classicDungeon and kind ~= "party")
+            or (not raid and kind ~= "party" and not (kind == "scenario" and challenge))
             or not mapID or mapID <= 0 or mapID == 1148 then
             activeRun = nil
             return
@@ -1313,6 +1323,10 @@ if _G.WOW_PROJECT_MISTS_CLASSIC and _G.WOW_PROJECT_ID == _G.WOW_PROJECT_MISTS_CL
                 kills = keepKills and activeRun.kills or {},
                 attempts = 0, dirty = true, refreshRaid = raid,
             }
+        end
+        if classicDungeon then
+            activeRun.lfgID = lfgID
+            if name and name ~= "" then activeRun.name = name end
         end
         return activeRun
     end
@@ -1468,7 +1482,649 @@ if _G.WOW_PROJECT_MISTS_CLASSIC and _G.WOW_PROJECT_ID == _G.WOW_PROJECT_MISTS_CL
         return bosses, incomplete or #bosses == 0
     end
 
+    local PrepareDungeon, ObserveDungeonEvent, RefreshDungeon, FilterScenarioDuplicates
+    if classicDungeon then
+        -- Game map IDs (GetInstanceInfo return 8), never UI map IDs. The last two
+        -- arguments are creature IDs and a DungeonEncounter ID, never journal IDs.
+        -- Construct only the active map. A creature list requires every member
+        -- except for the Ring of Law, where the game picks one opponent.
+        local function AddDungeonRoster(mapID, difficulty, add)
+            local forever = _G.WOW_PROJECT_ID == _G.WOW_PROJECT_CAMELOT
+            local bcc = _G.WOW_PROJECT_ID == _G.WOW_PROJECT_BURNING_CRUSADE_CLASSIC
+            if mapID == 33 then -- Shadowfang Keep
+                add("Rethilgore", 3914, 2748)
+                add("Razorclaw the Butcher", 3886, 2749)
+                add("Baron Silverlaine", 3887, 2750)
+                add("Commander Springvale", 4278, 2751)
+                add("Odo the Blindwatcher", 4279, 2752)
+                add("Fenrus the Devourer", 4274, 2753)
+                add("Wolf Master Nandos", 3927, 2754)
+                add("Archmage Arugal", 4275, 2755)
+            elseif mapID == 34 then -- Stormwind Stockade
+                add("Targorr the Dread", 1696, 2756)
+                add("Kam Deepfury", 1666, 2757)
+                add("Hamhock", 1717, 2758)
+                add("Dextren Ward", 1663, 2759)
+                add("Bazil Thredd", 1716, 2760)
+            elseif mapID == 36 then -- Deadmines
+                add("Rhahk'Zor", 644, 2741)
+                add("Sneed", 643, 2742)
+                if forever then add("Miner Johnson", 3586, 3676) end
+                add("Gilnid", 1763, 2743)
+                add("Captain Greenskin", 647, 2744)
+                add("Mr. Smite", 646, 2745)
+                add("Cookie", 645, 2746)
+                add("Edwin VanCleef", 639, 2747)
+            elseif mapID == 43 then -- Wailing Caverns
+                add("Lady Anacondra", 3671, 585)
+                add("Lord Cobrahn", 3669, 586)
+                add("Kresh", 3653, 587)
+                add("Lord Pythas", 3670, 588)
+                add("Skum", 3674, 589)
+                add("Lord Serpentis", 3673, 590)
+                add("Verdan the Everliving", 5775, 591)
+                add("Mutanus the Devourer", 3654, 592)
+            elseif mapID == 47 then -- Razorfen Kraul
+                add("Roogug", 6168, 2773)
+                add("Aggem Thorncurse", 4424, 2774)
+                add("Death Speaker Jargba", 4428, 2775)
+                add("Overlord Ramtusk", 4420, 2776)
+                add("Agathelos the Raging", 4422, 2777)
+                add("Charlga Razorflank", 4421, 2778)
+            elseif mapID == 48 then -- Blackfathom Deeps
+                add("Ghamoo-ra", 4887, 2916)
+                add("Lady Sarevess", 4831, 2915)
+                add("Gelihast", 6243, 2914)
+                add("Lorgus Jett", 12902, 2913)
+                add("Old Serra'kis", 4830, 2912)
+                add("Twilight Lord Kelris", 4832, 2911)
+                add("Aku'mai", 4829, 2910)
+            elseif mapID == 70 then -- Uldaman
+                add("Revelosh", 6910, 547)
+                add("The Lost Dwarves", { 6906, 6907, 6908 }, 548)
+                add("Ironaya", 7228, 549)
+                add("Obsidian Sentinel", 7023, 1887)
+                add("Ancient Stone Keeper", 7206, 551)
+                add("Galgann Firehammer", 7291, 552)
+                add("Grimlok", 4854, 553)
+                add("Archaedas", 2748, 554)
+            elseif mapID == 90 then -- Gnomeregan
+                add("Grubbis", 7361, 2768)
+                add("Viscous Fallout", 7079, 2769)
+                add("Electrocutioner 6000", 6235, 2770)
+                add("Crowd Pummeler 9-60", 6229, 2771)
+                add("Mekgineer Thermaplugg", 7800, 2772)
+            elseif mapID == 109 then -- Sunken Temple
+                add("Atal'alarion", 8580, 3582)
+                add("Avatar of Hakkar", 8443, 3583)
+                add("Shade of Eranikus", 5709, 3584)
+                add("Hazzas", 5722, 3585)
+                add("Morphaz", 5719, 3586)
+                add("Weaver", 5720, 3587)
+                add("Dreamscythe", 5721, 3588)
+                add("Jammal'an the Prophet", 5710, 3589)
+            elseif mapID == 129 then -- Razorfen Downs
+                add("Tuten'kash", 7355, 2780)
+                add("Plaguemaw the Rotting", 7356, 2781)
+                add("Mordresh Fire Eye", 7357, 2782)
+                add("Ragglesnout", 7354, 2783)
+                add("Glutton", 8567, 2784)
+                add("Amnennar the Coldbringer", 7358, 2785)
+            elseif mapID == 189 then -- Scarlet Monastery
+                add("Interrogator Vishas", 3983, 444)
+                add("Bloodmage Thalnos", 4543, 2779)
+                add("Houndmaster Loksey", 3974, 446)
+                add("Arcanist Doan", 6487, 447)
+                add("Herod", 3975, 448)
+                add("High Inquisitor Fairbanks", 4542, 449)
+                add("High Inquisitor Whitemane", 3977, 450)
+            elseif mapID == 209 then -- Zul'Farrak
+                add("Hydromancer Velratha", 7795, 593)
+                add("Gahz'rilla", 7273, 594)
+                add("Antu'sul", 8127, 595)
+                add("Theka the Martyr", 7272, 596)
+                add("Witch Doctor Zum'rah", 7271, 597)
+                add("Nekrum Gutchewer", 7796, 598)
+                add("Shadowpriest Sezz'ziz", 7275, 599)
+                add("Chief Ukorz Sandscalp", 7267, 600)
+            elseif mapID == 229 then -- Blackrock Spire
+                add("Highlord Omokk", 9196, 267)
+                add("Shadow Hunter Vosh'gajin", 9236, 268)
+                add("War Master Voone", 9237, 269)
+                add("Mother Smolderweb", 10596, 270)
+                add("Urok Doomhowl", 10584, 271)
+                add("Quartermaster Zigris", 9736, 272)
+                add("Halycon", 10220, 274)
+                add("Gizrul the Slavener", 10268, 273)
+                add("Overlord Wyrmthalak", 9568, 275)
+                add("Pyroguard Emberseer", 9816, 3062)
+                add("Warchief Rend Blackhand", 10429, 3063)
+                add("The Beast", 10430, 3068)
+                add("General Drakkisath", 10363, 3069)
+                add("Lord Valthalak", 16042, 3070)
+            elseif mapID == 230 then -- Blackrock Depths
+                add("High Interrogator Gerstahn", 9018, 227)
+                add("Lord Roccor", 9025, 228)
+                add("Houndmaster Grebmar", 9319, 229)
+                add("Ring of Law", { 9027, 9028, 9029, 9030, 9031, 9032 }, 230, true)
+                add("Pyromancer Loregrain", 9024, 231)
+                add("Lord Incendius", 9017, 232)
+                add("Warder Stilgiss", 9041, 233)
+                add("Fineous Darkvire", 9056, 234)
+                add("Bael'Gar", 9016, 235)
+                add("General Angerforge", 9033, 236)
+                add("Golem Lord Argelmach", 8983, 237)
+                add("Hurley Blackbreath", 9537, 238)
+                add("Phalanx", 9502, 239)
+                add("Ribbly Screwspigot", 9543, 240)
+                add("Plugger Spazzring", 9499, 241)
+                add("The Vault", 9476, 2791)
+                add("Ambassador Flamelash", 9156, 242)
+                add("The Seven", { 9039, 9040, 9034, 9035, 9036, 9037, 9038 }, 243)
+                add("Magmus", 9938, 244)
+                add("Princess Moira Bronzebeard", 8929, 2789)
+                add("Emperor Dagran Thaurissan", 9019, 2790)
+            elseif mapID == 289 then -- Scholomance
+                add("Kirtonos the Herald", 10506, 2805)
+                add("Jandice Barov", 10503, 2804)
+                add("Rattlegore", 11622, 2811)
+                add("Marduk Blackpool", 10433, 2809)
+                add("Vectus", 10432, 2813)
+                add("Kormok", 16118, 3055)
+                add("Ras Frostwhisper", 10508, 2810)
+                add("Instructor Malicia", 10505, 2803)
+                add("Doctor Theolen Krastinov", 11261, 2802)
+                add("Lorekeeper Polkelt", 10901, 2808)
+                add("The Ravenian", 10507, 2812)
+                add("Lord Alexei Barov", 10504, 2807)
+                add("Lady Illucia Barov", 10502, 2806)
+                add("Darkmaster Gandling", 1853, 2801)
+            elseif mapID == 329 then -- Stratholme
+                add("Hearthsinger Forresten", 10558, 473)
+                add("Timmy the Cruel", 10808, 474)
+                add("Malor the Zealous", 11032, 476)
+                add("Cannon Master Willey", 10997, 475)
+                add("Archivist Galford", 10811, 477)
+                add("Balnazzar", 10813, 478)
+                add("The Unforgiven", 10516, 472)
+                add("Baroness Anastari", 10436, 479)
+                add("Nerub'enkan", 10437, 480)
+                add("Maleki the Pallid", 10438, 481)
+                add("Magistrate Barthilas", 10435, 482)
+                add("Ramstein the Gorger", 10439, 483)
+                add("Baron Rivendare", 10440, 484)
+                add("Black Guard Swordsmith", 11121, 2795)
+                add("Crimson Hammersmith", 11120, 2796)
+                add("Ezra Grimm", 11058, 2797)
+                add("Postmaster Malown", 11143, 2798)
+                add("Skul", 10393, 2799)
+                add("Stonespine", 10809, 2800)
+            elseif mapID == 349 then -- Maraudon
+                add("Noxxion", 13282, 422)
+                add("Razorlash", 12258, 423)
+                add("Tinkerer Gizlock", 13601, 427)
+                add("Lord Vyletongue", 12236, 424)
+                add("Celebras the Cursed", 12225, 425)
+                add("Landslide", 12203, 426)
+                add("Rotgrip", 13596, 428)
+                add("Princess Theradras", 12201, 429)
+            elseif mapID == 389 then -- Ragefire Chasm
+                add("Oggleflint", 11517, 2732)
+                add("Taragaman the Hungerer", 11520, 2733)
+                add("Jergosh the Invoker", 11518, 2734)
+                add("Bazzalan", 11519, 2735)
+            elseif mapID == 429 then -- Dire Maul
+                add("Zevrim Thornhoof", 11490, 343)
+                add("Hydrospawn", 13280, 344)
+                add("Lethtendris", 14327, 345)
+                add("Pusillin", 14354, 2792)
+                add("Alzzin the Wildshaper", 11492, 346)
+                add("Tendris Warpwood", 11489, 350)
+                add("Illyanna Ravenoak", 11488, 347)
+                add("Magister Kalendris", 11487, 348)
+                add("Immol'thar", 11496, 349)
+                add("Prince Tortheldrin", 11486, 361)
+                add("Guard Mol'dar", 14326, 362)
+                add("Stomper Kreeg", 14322, 363)
+                add("Guard Fengus", 14321, 364)
+                add("Guard Slip'kik", 14323, 365)
+                add("Captain Kromcrush", 14325, 366)
+                add("Cho'Rush the Observer", 14324, 367)
+                add("King Gordok", 11501, 368)
+                add("Lord Hel'nurath", 14506, 2793)
+                add("Tsu'zee", 11467, 2794)
+            end
+
+            if forever and mapID == 2959 then -- City of Dalaran
+                add("Arcane Anomaly", 245999, 3298)
+                add("Fel Ancient", 246003, 3299)
+                add("Mana Devourer", 246008, 3300)
+                add("Mana Elemental", 246016, 3301)
+                add("Unstable Sentinel", 246017, 3302)
+                add("Lyn the Ignored", 247032, 3310)
+                add("Atrexis the Grave Knight", 247126, 3311)
+                add("Mana Wraith", 246931, 3312)
+                add("Shade of the Archmage", 246020, 3303)
+            elseif forever and mapID == 2970 then -- The Drowned City
+                add("Zul'Alai", 258905, 3474)
+                add("Var'Taka", 258924, 3475)
+                add("Captain Dreadrise", 260042, 3476)
+                add("Deathless Guardians", 260202, 3478) -- Deathless Marrow, not its adds.
+                add("Primeval Elemental", 263886, 3511)
+                add("Min'loth the Serpent", 260243, 3479)
+            elseif forever and mapID == 2974 then -- Blackmaw Hold
+                add("Withermaw", 247195)
+                add("Impaan the Imprisoner", 247206, 3316)
+                add("Elder Shaman Bloodmane", 247209, 3327)
+                add("Bonesnout the Unbroken", 247198, 3322)
+                add("Varrox Bleakhoof", 247234, 3334)
+                add("Blackmaw Behemoth", 247207, 3323)
+                add("Unbound Spirit", 247231, 3336)
+            elseif forever and mapID == 2994 then -- Alcaz Prison
+                add("Overseer Wrex", 255391, 3403)
+                add("Tidemistress Ca'zass", 255997, 3410)
+                add("Katerina the Cleaner", 257016, 3418)
+                add("The Questioner", 256236, 3415)
+                add("Blazeroar", 255702)
+            elseif forever and mapID == 2998 then -- Excavation Site: Wetlands
+                add("Saltspine", 260322, 3480)
+                add("Shadetooth", 260325, 3481)
+                add("Highland Horror", 260808, 3644)
+                add("Relic Guardian", 260326, 3482)
+            elseif forever and mapID == 2999 then -- Ruins of Lordaeron
+                add("Witherfang", 250483, 3353)
+                add("The Abandoned", 250631, 3357)
+                add("The Butcher", 250660, 3355)
+                add("Lordaeron Captain", 255699, 3408)
+                add("Viktor the Vile", 256035, 3411)
+                add("Bjork", 256097, 3412)
+                add("Rath'mael", 250657, 3354)
+            elseif forever and mapID == 3001 then -- The Shaper's Terrace
+                add("Titanosaur", 253201)
+                add("Ravasaur Hunters", nil, 3499)
+                add("Thunderhoof", 261812, 3500)
+                add("Venomridge", 261813, 3501)
+                add("Direhorn Matriarch", 262127, 3507)
+                add("Cinder", 261974, 3503)
+                add("King Op", 261993, 3504)
+                add("Snowtalon", 262297, 3597)
+                add("Bolt", 262081, 3505)
+                add("Vitrix", 272561, 3600)
+                add("Nanaya", 261809, 3502)
+            elseif forever and mapID == 3039 then -- Krol'dok Stronghold
+                add("Slavecrusher Grox", 258966, 3450)
+                add("Twilight Commander Zarmok", 258972, 3452)
+                add("Handler Ashka", 259281, 3453)
+                add("Nar'gurk", 258964, 3449)
+                add("Overseer Mugg", 258968, 3451)
+            elseif forever and mapID == 3065 then -- The Hall of Thanes
+                add("Faldrim Anvilmar", 261306, 3493)
+                add("Infurnus", 261316, 3495)
+                add("Plunder", 261311, 3494)
+                add("Durgen Dirgehammer", 261319, 3496)
+            end
+            if not bcc then return end
+            local heroic = difficulty == 2
+            if not heroic and (mapID == 540 or mapID == 556 or mapID == 557) then
+                heroic = select(3, Read(GetDifficultyInfo, difficulty)) == true
+            end
+            if mapID == 269 then -- The Black Morass
+                add("Chrono Lord Deja", 17879)
+                add("Temporus", 17880)
+                add("Aeonus", 17881)
+            elseif mapID == 540 then -- The Shattered Halls
+                add("Grand Warlock Nethekurse", 16807)
+                if heroic then add("Blood Guard Porung", 20923) end
+                add("Warbringer O'mrogg", 16809)
+                add("Warchief Kargath Bladefist", 16808)
+            elseif mapID == 542 then -- The Blood Furnace
+                add("The Maker", 17381)
+                add("Broggok", 17380)
+                add("Keli'dan the Breaker", 17377)
+            elseif mapID == 543 then -- Hellfire Ramparts
+                add("Watchkeeper Gargolmar", 17306)
+                add("Omor the Unscarred", 17308)
+                add("Vazruden and Nazan", { 17537, 17536 })
+            elseif mapID == 545 then -- The Steamvault
+                add("Hydromancer Thespia", 17797)
+                add("Mekgineer Steamrigger", 17796)
+                add("Warlord Kalithresh", 17798)
+            elseif mapID == 546 then -- The Underbog
+                add("Hungarfen", 17770)
+                add("Ghaz'an", 18105)
+                add("Swamplord Musel'ek", 17826)
+                add("The Black Stalker", 17882)
+            elseif mapID == 547 then -- The Slave Pens
+                add("Mennu the Betrayer", 17941)
+                add("Rokmar the Crackler", 17991)
+                add("Quagmirran", 17942)
+            elseif mapID == 552 then -- The Arcatraz
+                add("Zereketh the Unbound", 20870)
+                add("Wrath-Scryer Soccothrates", 20886)
+                add("Dalliah the Doomsayer", 20885)
+                add("Harbinger Skyriss", 20912)
+            elseif mapID == 553 then -- The Botanica
+                add("Commander Sarannis", 17976)
+                add("High Botanist Freywinn", 17975)
+                add("Thorngrin the Tender", 17978)
+                add("Laj", 17980)
+                add("Warp Splinter", 17977)
+            elseif mapID == 554 then -- The Mechanar
+                add("Mechano-Lord Capacitus", 19219)
+                add("Gatewatcher Gyro-Kill", 19218)
+                add("Gatewatcher Iron-Hand", 19710)
+                add("Nethermancer Sepethrea", 19221)
+                add("Pathaleon the Calculator", 19220)
+            elseif mapID == 555 then -- Shadow Labyrinth
+                add("Ambassador Hellmaw", 18731)
+                add("Blackheart the Inciter", 18667)
+                add("Grandmaster Vorpil", 18732)
+                add("Murmur", 18708)
+            elseif mapID == 556 then -- Sethekk Halls
+                add("Darkweaver Syth", 18472)
+                if heroic then add("Anzu", 23035) end
+                add("Talon King Ikiss", 18473)
+            elseif mapID == 557 then -- Mana-Tombs
+                add("Pandemonius", 18341)
+                add("Tavarok", 18343)
+                add("Nexus-Prince Shaffar", 18344)
+                if heroic then add("Yor", 22930) end
+            elseif mapID == 558 then -- Auchenai Crypts
+                add("Shirrak the Dead Watcher", 18371)
+                add("Exarch Maladaar", 18373)
+            elseif mapID == 560 then -- Old Hillsbrad Foothills
+                add("Lieutenant Drake", 17848)
+                add("Captain Skarloc", 17862)
+                add("Epoch Hunter", 18096)
+            elseif mapID == 585 then -- Magisters' Terrace
+                add("Selin Fireheart", 24723)
+                add("Vexallus", 24744)
+                add("Priestess Delrissa", 24560)
+                add("Kael'thas Sunstrider", 24664)
+            end
+        end
+
+        -- One record per encounter. All event sources resolve to the same record.
+        -- Use a stable key even when the journal supplies a localized name later.
+        local function IndexDungeonBoss(run, name, creatures, encounterID, anyMember)
+            if not name or name == "" or run.byName[name] then return end
+            local boss = { name = name, key = name }
+            run.bosses[#run.bosses + 1] = boss
+            run.byName[name] = boss
+            if encounterID and encounterID > 0 then
+                run.byEncounter[encounterID] = boss
+            end
+            if type(creatures) == "number" then
+                run.byCreature[creatures] = boss
+            elseif creatures then
+                if not anyMember then
+                    boss.members = creatures
+                    boss.deaths = {}
+                end
+                for _, npc in ipairs(creatures) do
+                    run.byCreature[npc] = boss
+                end
+            end
+            return boss
+        end
+
+        local function ReadDungeonJournal(run)
+            if not C_EncounterJournal then return end
+            local entries = GetBosses(run)
+            local known = #run.bosses > 0
+            for _, entry in ipairs(entries) do
+                local boss = run.byEncounter[entry.encounterID] or run.byName[entry.name]
+                if not boss and not known then
+                    boss = IndexDungeonBoss(run, entry.name, nil, entry.encounterID)
+                end
+                -- An original dungeon can share a map ID with its later redesign.
+                -- Never append unmatched journal encounters to the original roster.
+                if boss then
+                    boss.id = entry.id
+                    boss.name = entry.name
+                    run.byName[entry.name] = boss
+                    if entry.encounterID and entry.encounterID > 0 then
+                        run.byEncounter[entry.encounterID] = boss
+                    end
+                end
+            end
+        end
+
+        local function ReadDungeonProgress(run)
+            local remaining, extending, count = Read(GetInstanceLockTimeRemaining)
+            local lock = remaining and remaining > 0 and not extending and count and count > 0
+            if not lock then
+                if not run.lfgID or run.lfgID <= 0 then return end
+                count = Read(GetLFGDungeonNumEncounters, run.lfgID)
+            end
+            if not count or count <= 0 then return end
+            local known = run.hasRoster
+            for i = 1, min(count, MAX_JOURNAL_ENCOUNTERS) do
+                local name, _, killed
+                if lock then
+                    name, _, killed = Read(GetInstanceLockTimeRemainingEncounter, i)
+                else
+                    name, _, killed = Read(GetLFGDungeonEncounterInfo, run.lfgID, i)
+                end
+                local boss = run.byName[name]
+                if not boss and not known then
+                    boss = IndexDungeonBoss(run, name)
+                end
+                if boss and type(killed) == "boolean" then
+                    boss.reported = killed
+                end
+            end
+        end
+
+        local reloadVisit
+        PrepareDungeon = function(run)
+            if not run.bosses then
+                run.bosses, run.byName, run.byEncounter, run.byCreature = {}, {}, {}, {}
+                AddDungeonRoster(run.mapID, run.difficulty, function(...)
+                    IndexDungeonBoss(run, ...)
+                end)
+                run.hasRoster = #run.bosses > 0
+                ReadDungeonJournal(run)
+            elseif #run.bosses == 0 then
+                ReadDungeonJournal(run)
+            end
+            ReadDungeonProgress(run)
+            if reloadVisit and #run.bosses > 0 then
+                if reloadVisit.mapID == run.mapID and reloadVisit.difficulty == run.difficulty
+                    and type(reloadVisit.kills) == "table" then
+                    for _, boss in ipairs(run.bosses) do
+                        if reloadVisit.kills[boss.key] == true then
+                            run.kills[boss.key] = true
+                        end
+                    end
+                end
+                reloadVisit = nil
+            end
+            QuestKing:SetDungeonDeathEvents(next(run.byCreature) ~= nil)
+        end
+
+        local function GetDefeatedBoss(run, guid)
+            -- On Forever an identity can be secret. Do not inspect or parse it.
+            if IsSecretValue(guid) or type(guid) ~= "string" then return end
+            local npc
+            if C_CreatureInfo and C_CreatureInfo.GetCreatureID then
+                npc = Read(C_CreatureInfo.GetCreatureID, guid)
+            else
+                local value = guid:match("^Creature%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")
+                npc = raw_tonumber(value)
+            end
+            if IsSecretValue(npc) or not npc then return end
+            local boss = run.byCreature[npc]
+            if not boss or run.kills[boss.key] then return end
+            if boss.members then
+                boss.deaths[npc] = true
+                for _, member in ipairs(boss.members) do
+                    if not boss.deaths[member] then
+                        run.partial = boss
+                        return
+                    end
+                end
+                run.partial = nil
+            end
+            return boss
+        end
+
+        local function ConfirmDungeonBoss(run, boss)
+            if not boss or run.kills[boss.key] then return false end
+            run.kills[boss.key] = true
+            run.dirty = true
+            return true
+        end
+
+        -- This runs during the normal scenario render, before the boss list.
+        -- A hidden completed criterion can still confirm a single-creature kill.
+        ConfirmDungeonCriterion = function(npc)
+            local run = activeRun
+            local boss = run and run.byCreature and run.byCreature[npc]
+            if boss and not boss.members then
+                ConfirmDungeonBoss(run, boss)
+            end
+        end
+
+        local function ResetPartialEncounter(run)
+            if run.partial then
+                wipe(run.partial.deaths)
+                run.partial = nil
+            end
+        end
+
+        ObserveDungeonEvent = function(event, id, name, difficulty, success)
+            if event == "PLAYER_LOGOUT" then
+                local db = _G.QuestKingDBPerChar
+                if db then
+                    db.dungeonVisit = nil
+                    if activeRun and next(activeRun.kills) then
+                        db.dungeonVisit = {
+                            mapID = activeRun.mapID, difficulty = activeRun.difficulty,
+                            kills = activeRun.kills,
+                        }
+                    end
+                end
+                return false
+            end
+            if event == "PLAYER_ENTERING_WORLD" then
+                -- The second payload value is isReloadingUi. Never restore a visit
+                -- on login or zone entry, even for another copy of the same map.
+                local db = _G.QuestKingDBPerChar
+                local saved = db and db.dungeonVisit
+                reloadVisit = name == true and type(saved) == "table" and saved or nil
+                if db then db.dungeonVisit = nil end
+                activeRun = nil
+                QuestKing:SetDungeonDeathEvents(false)
+            end
+            if event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA"
+                or event == "PLAYER_DIFFICULTY_CHANGED" or event == "UPDATE_INSTANCE_INFO" then
+                checkInstance = true
+                local previous = activeRun
+                local run = GetBossRun()
+                if not run or not opt.showDungeonBosses then
+                    QuestKing:SetDungeonDeathEvents(false)
+                    return previous ~= nil
+                end
+                run.dirty = true
+                PrepareDungeon(run)
+                return true
+            end
+
+            local run = activeRun
+            if not run or not run.bosses or not opt.showDungeonBosses then return false end
+            if event == "PLAYER_REGEN_ENABLED" then
+                -- Never combine partial multi-creature kills from different pulls.
+                ResetPartialEncounter(run)
+                return false
+            end
+            local boss
+            if event == "UNIT_DIED" then
+                boss = GetDefeatedBoss(run, id)
+            elseif event == "PARTY_KILL" then
+                boss = GetDefeatedBoss(run, name)
+            elseif event == "BOSS_KILL" or event == "ENCOUNTER_END" then
+                if IsSecretValue(id) or IsSecretValue(name) then return false end
+                boss = run.byEncounter[id] or run.byName[name]
+                if event == "ENCOUNTER_END" then
+                    if IsSecretValue(difficulty) or IsSecretValue(success)
+                        or difficulty ~= run.difficulty then
+                        return false
+                    end
+                    if success ~= 1 then
+                        ResetPartialEncounter(run)
+                        return false
+                    end
+                end
+            end
+            return ConfirmDungeonBoss(run, boss)
+        end
+
+        RefreshDungeon = function(run)
+            run.dirty = false
+            local defeated, pending = 0, false
+            for _, boss in ipairs(run.bosses) do
+                local complete = run.kills[boss.key] or boss.reported
+                if complete == nil and boss.id and C_EncounterJournal then
+                    complete = Read(C_EncounterJournal.IsEncounterComplete, boss.id)
+                end
+                if complete == true then
+                    defeated = defeated + 1
+                    run.kills[boss.key] = true
+                    boss.status = BOSS_DEAD or "Defeated"
+                    boss.color = opt_colors.ObjectiveGradientComplete
+                elseif complete == false then
+                    boss.status = alive
+                    boss.color = opt_colors.TrackerTitlebarText
+                else
+                    -- A player joining mid-run cannot infer who is still alive.
+                    pending = true
+                    boss.status = "Pending"
+                    boss.color = opt_colors.TrackerTitlebarText
+                end
+            end
+            local label = pending and "%d/%d kills confirmed" or BOSSES_KILLED or "%d/%d Bosses Defeated"
+            run.summary = format(label, defeated, #run.bosses)
+        end
+
+        -- Use the current layout only. Hidden/pooled criteria and unrelated
+        -- scenario objectives must not suppress a dungeon's separate boss list.
+        FilterScenarioDuplicates = function(run)
+            local shown = #run.bosses
+            if run.overlap then
+                for _, boss in ipairs(run.bosses) do boss.inScenario = nil end
+                run.overlap = nil
+            end
+            for i = 1, WatchButton.requestCount or 0 do
+                local button = WatchButton.requestOrder[i]
+                if button.type == "scenario" then
+                    for j = 1, button.currentLine do
+                        local line = button.lines[j]
+                        if not line.timerBar and not line.progressBar then
+                            local creature = run.byCreature[line.dungeonCreatureID]
+                            local text = line:GetText()
+                            if not IsSecretValue(text) and type(text) == "string" then
+                                for _, boss in ipairs(run.bosses) do
+                                    if not boss.inScenario and (creature == boss
+                                        or string.find(text, boss.name, 1, true)) then
+                                        boss.inScenario = true
+                                        run.overlap = true
+                                        shown = shown - 1
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            return shown == 0
+        end
+    end
+
     function QuestKing:ObserveInstanceBossEvent(event, id, name, difficulty, _, success)
+        if classicDungeon then
+            return ObserveDungeonEvent(event, id, name, difficulty, success)
+        end
         if event == "PLAYER_ENTERING_WORLD" or event == "CHALLENGE_MODE_START"
             or event == "CHALLENGE_MODE_RESET" then
             activeRun, checkInstance = nil, true
@@ -1582,9 +2238,18 @@ if _G.WOW_PROJECT_MISTS_CLASSIC and _G.WOW_PROJECT_ID == _G.WOW_PROJECT_MISTS_CL
     function QuestKing:UpdateTrackerInstanceBosses()
         local run = GetBossRun()
         if not run or not IsEnabled(run) then
+            if classicDungeon and run then self:SetDungeonDeathEvents(false) end
             return
         end
-        if run.dirty then
+        if classicDungeon then
+            if not run.bosses then
+                PrepareDungeon(run)
+            elseif not self.Events.UNIT_DIED and next(run.byCreature) then
+                self:SetDungeonDeathEvents(true)
+            end
+            if run.dirty then RefreshDungeon(run) end
+            if FilterScenarioDuplicates(run) then return end
+        elseif run.dirty then
             RefreshBosses(run)
         end
         if not run.bosses or #run.bosses == 0 then
@@ -1599,10 +2264,12 @@ if _G.WOW_PROJECT_MISTS_CLASSIC and _G.WOW_PROJECT_ID == _G.WOW_PROJECT_MISTS_CL
         button.title:SetTextColor(color[1], color[2], color[3])
         button.title:SetText(run.summary)
         for _, boss in ipairs(run.bosses) do
-            local c = boss.color
-            local line = AddScenarioTextLine(button, boss.name, boss.status, c[1], c[2], c[3])
-            line:SetLayoutInsets(12, 0)
-            line.right:SetWidth(0) -- Measure again when Alive changes to Defeated.
+            if not boss.inScenario then
+                local c = boss.color
+                local line = AddScenarioTextLine(button, boss.name, boss.status, c[1], c[2], c[3])
+                line:SetLayoutInsets(12, 0)
+                line.right:SetWidth(0) -- Measure again when Alive changes to Defeated.
+            end
         end
     end
 end
@@ -1955,6 +2622,15 @@ function QuestKing.SetButtonToScenario(
                     nil,
                     r, g, b
                 )
+            end
+
+            if classicDungeon and opt.showDungeonBosses and useCurrentStep
+                and displayKind == "dungeon" and IsSafeNumber(criteriaType)
+                and (criteriaType == 0 or criteriaType == 20) and IsSafeNumber(assetID) then
+                if line then line.dungeonCreatureID = assetID end
+                if criteriaCompleted and not criteriaFailed then
+                    ConfirmDungeonCriterion(assetID)
+                end
             end
 
             if line then

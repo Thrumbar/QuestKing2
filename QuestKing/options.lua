@@ -112,6 +112,15 @@ opt.tooltipScale  = nil
 opt.enableScenarioTracker = true
 
 -- Independent of the scenario tracker and the completed quest objective filter.
+local project = _G.WOW_PROJECT_ID
+QuestKing.usesClassicDungeonBosses = project ~= nil and (
+    project == _G.WOW_PROJECT_CAMELOT
+    or project == _G.WOW_PROJECT_CLASSIC
+    or project == _G.WOW_PROJECT_BURNING_CRUSADE_CLASSIC
+)
+if QuestKing.usesClassicDungeonBosses then
+    opt.showDungeonBosses = true
+end
 if _G.WOW_PROJECT_MISTS_CLASSIC and _G.WOW_PROJECT_ID == _G.WOW_PROJECT_MISTS_CLASSIC then
     opt.showDungeonBosses = true
     opt.showRaidBosses = true

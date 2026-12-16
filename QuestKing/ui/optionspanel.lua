@@ -1003,7 +1003,9 @@ local function BuildPanel()
     y = AddCheck("showAvailableCampaignSteps", "Show campaign continuation hints", "Shows Blizzard-style campaign continuation rows, such as Continue the campaign by accepting the next quest. Turn this off to keep the watch frame less cluttered.", y)
 
     y = AddSection("Scenario, Dungeon & Raid Content", "Choose which objectives and encounter details appear while you are in an instance.", y - 8)
-    if _G.WOW_PROJECT_MISTS_CLASSIC and _G.WOW_PROJECT_ID == _G.WOW_PROJECT_MISTS_CLASSIC then
+    if QuestKing.usesClassicDungeonBosses then
+        y = AddCheck("showDungeonBosses", "Show dungeon bosses", "List dungeon bosses above quests and count confirmed kills. Pending means a kill has not been confirmed for this visit.", y)
+    elseif _G.WOW_PROJECT_MISTS_CLASSIC and _G.WOW_PROJECT_ID == _G.WOW_PROJECT_MISTS_CLASSIC then
         y = AddCheck("showDungeonBosses", "Show dungeon bosses", "List living and defeated bosses on every dungeon difficulty. The list stays visible when completed quest objectives are hidden.", y)
         y = AddCheck("showRaidBosses", "Show raid bosses", "Show raid progress and each boss's status on every difficulty. Use the current wing when Raid Finder supplies its boss list.", y)
     end

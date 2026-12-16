@@ -1,5 +1,26 @@
 # QuestKing Consolidated Changelog
 
+## 3.1.7 Dungeon boss progress for Forever, Classic Era and BCC (2026-12-15)
+
+- Added **Show dungeon bosses** to **Scenario, Dungeon & Raid Content** on
+  Forever, Classic Era and Burning Crusade Classic. It defaults to on.
+  The boss list appears above quests in Combined and Quests views.
+- Added fallback rosters for 19 shared dungeon maps, nine Forever maps and
+  16 Burning Crusade maps. Stormwind Stockade tracks five regular bosses.
+  The rare Bruegal Ironknuckle does not count toward the five.
+- Use matching journal, active instance and group finder data when available.
+  Count confirmed deaths and successful encounters once. Ignore unrelated
+  kills and failed encounters. Hide rows already shown by QuestKing's current
+  scenario objectives. Keep the other objectives and quests visible.
+- Show **Pending** until a kill or a live status is available. Keep confirmed
+  kills across a UI reload on the same map and difficulty. Clear local progress
+  on departure or a fresh login. Multi-creature fights discard partial kills
+  between attempts.
+- Reuse the existing watch rows and refresh queue. Listen for creature deaths
+  only while tracking an applicable dungeon. No timer or combat log scan was
+  added. MoP dungeon and raid behavior remains separate. TOCs and libraries
+  are unchanged. Lua 5.1 simulations passed. In-game testing is pending.
+
 ## 3.1.7 MoP Classic raid progress (2026-12-15)
 
 - Added raid boss progress above the quest list in Combined and Quests
