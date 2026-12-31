@@ -1609,41 +1609,9 @@ local function GetKindOrder(kind)
     return 60
 end
 
-local campaignTitleIcon = {}
-
-local function GetCampaignTitleIcon()
-    local size = floor(SafeNumber(opt.fontSize, 12) or 12)
-    if size < 1 then
-        size = 12
-    end
-
-    if campaignTitleIcon.size == size then
-        return campaignTitleIcon.markup
-    end
-
-    if not campaignTitleIcon.checked then
-        campaignTitleIcon.checked = true
-        if C_Texture and type(C_Texture.GetAtlasInfo) == "function" then
-            local ok, info = SafeCall(C_Texture.GetAtlasInfo, "CampaignAvailableQuestIcon")
-            campaignTitleIcon.hasAtlas = ok and type(info) == "table"
-        end
-    end
-
-    -- Inline markup follows the title font without adding frames to pooled rows.
-    campaignTitleIcon.size = size
-    if campaignTitleIcon.hasAtlas then
-        campaignTitleIcon.markup = ("|A:CampaignAvailableQuestIcon:%d:%d:0:0|a"):format(size, size)
-    else
-        campaignTitleIcon.markup = ("|TInterface\\Icons\\INV_Misc_Book_09:%d:%d:0:0|t"):format(size, size)
-    end
-
-    return campaignTitleIcon.markup
-end
-
 local function GetKindPrefix(kind)
-    if kind == QUEST_KIND.CAMPAIGN then
-        return GetCampaignTitleIcon()
-    elseif kind == QUEST_KIND.WORLD_QUEST then
+    -- The Campaign section header identifies campaign rows.
+    if kind == QUEST_KIND.WORLD_QUEST then
         return "[World]"
     elseif kind == QUEST_KIND.SPECIAL_ASSIGNMENT then
         return "[Special]"
@@ -3389,11 +3357,6 @@ function QuestKing:SetButtonToAvailableCampaign(button, row)
 
     if button.title then
         local title = SafeString(row.title, CAMPAIGN_HEADER) or CAMPAIGN_HEADER
-        local kindPrefix = GetKindPrefix(QUEST_KIND.CAMPAIGN)
-        if kindPrefix then
-            title = ("%s %s"):format(kindPrefix, title)
-        end
-
         button.title:SetText(title)
         button.title:SetTextColor(TITLE_COLOR.r, TITLE_COLOR.g, TITLE_COLOR.b)
         button.title:ClearAllPoints()

@@ -1,5 +1,31 @@
 # QuestKing Consolidated Changelog
 
+## 3.1.7 Campaign marker removal (2026-12-31)
+
+- Remove the redundant inline campaign quest classification icon from
+  accepted/tracked and available campaign quest titles. The Campaign
+  section header remains the tracker classification identifier.
+- Remove the obsolete campaign atlas lookup, fallback texture, sizing,
+  vertical-offset and cache code. This supersedes the marker alignment
+  hotfix; no new settings, frames, events or timers are needed.
+- Preserve other quest-type prefixes, availability/completion indicators,
+  tooltip information, quest classification, sorting, objective layout,
+  tracking and interaction behavior.
+- Keep all other cumulative changes from the Campaign Marker Alignment
+  Hotfix release. No TOCs or libraries changed. Live-client validation
+  is pending.
+
+## 3.1.7 Campaign quest marker alignment hotfix (2026-12-31)
+
+- Give the inline campaign quest marker clearance from the objective below it.
+  Size it from the active font and title height, with a small vertical offset.
+  Apply the same sizing to the fallback book texture.
+- Preserve the existing campaign atlas, title text, quest level prefix, row
+  spacing and marker cache. Both tracked and available campaign rows use
+  the adjusted prefix. No new frames, timers, events or protected UI calls.
+- Based on the cumulative Classic Dungeon Bosses full release. No TOC or
+  library changes. In-game visual confirmation on Retail 12.1.7 is pending.
+
 ## 3.1.7 Dungeon boss progress for Forever, Classic Era and BCC (2026-12-15)
 
 - Added **Show dungeon bosses** to **Scenario, Dungeon & Raid Content** on
